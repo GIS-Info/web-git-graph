@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Lanes now run across an expanded commit instead of stopping at it: the graph
+  is drawn over the inline details panel, and each transition curve stays
+  anchored to the node it belongs to, matching vscode-git-graph.
+- The panel paints a breathing gradient while the extension host starts and the
+  first history is read, so opening the graph no longer flashes an empty frame.
+- Opening a commit shows its metadata immediately and a breathing placeholder
+  where the file list will be, instead of briefly claiming "No file changes."
+  A background refresh keeps the open commit's file list on screen while it is
+  re-read.
+
 ## 1.0.5
 
 - npm publishes now use Trusted Publishing (GitHub Actions OIDC) from

@@ -236,9 +236,16 @@ test("refreshing keeps the scroll position and the open commit", async ({ page }
 
   // The host refreshes on every Git change, so a refresh must not throw the
   // reader back to the top or close what they were reading.
+  await expect(graph.locator(".details-files .tree-file").first()).toBeVisible();
+  const fileCount = await graph.locator(".details-files .tree-file").count();
   await graph.locator(".refresh").click();
   await expect(graph.locator(".inline-details")).toBeVisible();
   await expect(graph.locator(".row.selected .oid")).toHaveText(selected!);
+  // Re-reading the open commit keeps its file list on screen: the host refreshes
+  // on every .git write, and a skeleton flashing there each time would be worse
+  // than the stale-for-a-moment list it replaces.
+  await expect(graph.locator(".details-files .pending-bar")).toHaveCount(0);
+  await expect(graph.locator(".details-files .tree-file")).toHaveCount(fileCount);
   await expect
     .poll(() =>
       graph.evaluate(
@@ -408,6 +415,81 @@ test("keeps lane curves compact while commit details are expanded", async ({ pag
   await graph.locator(".row").nth(5).click();
   await expect(graph.locator(".inline-details")).toBeVisible();
   expect(await maxCurveSpan()).toBeLessThanOrEqual(25);
+});
+
+test("runs lanes across the expanded details panel instead of cutting them", async ({ page }) => {
+  await loadMultiLaneFixture(page);
+  const graph = page.locator("web-git-graph");
+  await graph.locator(".row").nth(5).click();
+  await expect(graph.locator(".inline-details")).toBeVisible();
+
+  // Same paint-order check as the hover test: halfway down the details panel,
+  // on the lane the expanded commit sits in, the topmost element must be the
+  // lane stroke rather than the panel that would otherwise truncate the graph.
+  const topmost = await graph.evaluate((element) => {
+    const root = element.shadowRoot!;
+    const svg = root.querySelector<SVGSVGElement>(".graph")!;
+    const details = root.querySelector<HTMLElement>(".inline-details")!;
+    const lane = svg.querySelector("circle")!.getBoundingClientRect();
+    const panel = details.getBoundingClientRect();
+    svg.style.pointerEvents = "auto";
+    const hit = root.elementFromPoint(lane.x + lane.width / 2, panel.y + panel.height / 2);
+    svg.style.pointerEvents = "";
+    return hit?.tagName.toLowerCase() ?? null;
+  });
+  expect(topmost).toBe("path");
+});
+
+test("waits behind a skeleton instead of claiming a commit has no changes", async ({ page }) => {
+  await gotoDemo(page);
+  const graph = page.locator("web-git-graph");
+  // A provider whose commit details never resolve on their own, so the waiting
+  // state can be inspected instead of raced against.
+  await graph.evaluate((element, data) => {
+    const host = element as HTMLElement & { provider: unknown };
+    host.provider = {
+      getHistory: async () => data,
+      getCommitDetails: () =>
+        new Promise((resolve) => {
+          (window as unknown as { resolveDetails(): void }).resolveDetails = () =>
+            resolve({
+              commit: data.commits[1],
+              refs: [],
+              changes: [{ path: "src/protocol.ts", kind: "modify" }]
+            });
+        })
+    };
+  }, multiLaneFixture);
+  await expect(graph.locator(".row").nth(1)).toBeVisible();
+  await graph.locator(".row").nth(1).click();
+
+  const files = graph.locator(".details-files");
+  await expect(files.locator(".pending-bar").first()).toBeVisible();
+  // "No file changes." is an answer, not a wait: it must never appear before
+  // the provider has actually said so.
+  await expect(files).not.toContainText("No file changes");
+  // What the row already knows shows immediately, so only the file list waits.
+  await expect(graph.locator(".details-summary")).toContainText("3f18d220");
+  expect(await graph.getAttribute("aria-busy")).toBe("false");
+
+  await page.evaluate(() => (window as unknown as { resolveDetails(): void }).resolveDetails());
+  await expect(files).toContainText("protocol.ts");
+  await expect(files.locator(".pending-bar")).toHaveCount(0);
+});
+
+test("shows a breathing history skeleton while the first page loads", async ({ page }) => {
+  await gotoDemo(page);
+  const graph = page.locator("web-git-graph");
+  await graph.evaluate((element) => {
+    const host = element as HTMLElement & { data: unknown; provider: unknown };
+    host.data = { commits: [], refs: [], hasMore: false };
+    host.provider = { getHistory: () => new Promise(() => undefined) };
+  });
+  await expect(graph.locator(".loading-view .pending-bar").first()).toBeVisible();
+  await expect(graph.locator(".pending-label")).toContainText("Reading the commit DAG");
+  // Hosts (the VS Code webview among them) hold their own boot animation up
+  // until this clears.
+  expect(await graph.getAttribute("aria-busy")).toBe("true");
 });
 
 test("connects the demo to the local Node backend through HTTP", async ({ page }) => {

@@ -25,6 +25,12 @@ const LANE_COLOURED_REFS = new Set(["current", "head"]);
  */
 const IS_APPLE =
   typeof navigator !== "undefined" && /mac|iphone|ipad|ipod/i.test(navigator.userAgent ?? "");
+/**
+ * Placeholder bar widths, in percent. Fixed rather than random so a loading
+ * skeleton never reshuffles between two renders of the same wait.
+ */
+const PENDING_ROW_WIDTHS = [78, 54, 88, 41, 69, 82, 47, 61];
+const PENDING_FILE_WIDTHS = [64, 88, 45, 73, 52];
 
 const STYLES = `
 :host {
@@ -229,8 +235,10 @@ select, .icon-button {
 .menu-separator { height: 1px; margin: 4px 2px; background: var(--wgg-line); }
 .oid { font-family: var(--wgg-mono, ui-monospace, SFMono-Regular, Consolas, monospace); font-size: 11px; text-align: center; }
 .graph {
-  /* Clip to the graph column so strokes never paint over description text. */
-  position: absolute; left: 0; z-index: 1; pointer-events: none;
+  /* Clip to the graph column so strokes never paint over description text, and
+     paint above the expanded details panel so lanes cross it unbroken — the
+     same layering vscode-git-graph uses for #commitGraph over #cdv. */
+  position: absolute; left: 0; z-index: 4; pointer-events: none;
   width: var(--wgg-graph-width); overflow: hidden;
 }
 .graph path { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; }
@@ -292,6 +300,59 @@ select, .icon-button {
 }
 .empty, .loading, .error { display: grid; place-items: center; min-height: 220px; color: var(--wgg-muted); text-align: center; padding: 30px; }
 .error { color: #ff8585; }
+/* Waiting states breathe rather than blink: a slow opacity swell on the whole
+   surface plus a sheen travelling along each placeholder bar. Both are pure
+   compositor work, so they stay smooth while Git is being read. */
+@keyframes wgg-breathe { 0%, 100% { opacity: 0.5; } 50% { opacity: 0.9; } }
+@keyframes wgg-sheen { from { background-position: 180% 0; } to { background-position: -80% 0; } }
+.pending { position: relative; animation: wgg-breathe 2.6s ease-in-out infinite; }
+.pending-bar {
+  height: 8px; border-radius: 4px;
+  background: linear-gradient(
+    100deg,
+    color-mix(in srgb, var(--wgg-line) 55%, transparent) 18%,
+    color-mix(in srgb, var(--wgg-muted) 40%, transparent) 42%,
+    color-mix(in srgb, var(--wgg-line) 55%, transparent) 66%
+  );
+  background-size: 260% 100%;
+  animation: wgg-sheen 2.2s linear infinite;
+}
+.pending-dot {
+  justify-self: start; margin-left: 11.5px;
+  width: 9px; height: 9px; border-radius: 50%;
+  background: color-mix(in srgb, var(--wgg-muted) 45%, transparent);
+}
+/* Laid out on the row grid, so the placeholder occupies exactly the space the
+   history is about to take: the first paint settles instead of jumping. */
+.pending-rows { position: relative; display: grid; align-content: start; }
+.pending-rows::before {
+  content: ""; position: absolute; left: 15.5px; top: 12px; bottom: 12px; width: 1px;
+  background: color-mix(in srgb, var(--wgg-muted) 30%, transparent);
+}
+.pending-row {
+  display: grid; grid-template-columns: var(--wgg-graph-width) minmax(0, 1fr);
+  align-items: center; height: var(--wgg-row-height); padding-right: 10px;
+}
+.pending-label { color: var(--wgg-muted); font-size: 12px; text-align: center; }
+.loading-view { position: relative; min-height: 220px; height: 100%; overflow: hidden; }
+/* A soft wash breathing over the whole surface, so the wait reads as one
+   living panel rather than eight bars ticking on their own. */
+.loading-view::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(
+    62% 58% at 42% 34%,
+    color-mix(in srgb, var(--wgg-accent) 12%, transparent),
+    transparent 72%
+  );
+  animation: wgg-breathe 3.6s ease-in-out infinite;
+}
+.loading-view .pending-label { position: relative; padding: 22px 20px 0; }
+.details-pending { display: grid; gap: 11px; padding: 8px 2px 0; }
+.details-pending .pending-bar { height: 7px; }
+@media (prefers-reduced-motion: reduce) {
+  .pending, .pending-bar, .loading-view::after { animation: none; }
+  .pending { opacity: 0.7; }
+}
 .load-more { position: absolute; left: 50%; display: block; margin: 8px 0; transform: translateX(-50%); }
 @keyframes details-open {
   from { opacity: 0; }
@@ -425,6 +486,17 @@ function baseName(path: string): string {
   return path.split("/").pop() ?? path;
 }
 
+/** A breathing stack of placeholder bars standing in for content being read. */
+function pendingBars(widths: readonly number[]): HTMLElement {
+  const container = document.createElement("div");
+  container.className = "pending details-pending";
+  container.setAttribute("aria-hidden", "true");
+  container.innerHTML = widths
+    .map((width) => `<span class="pending-bar" style="width:${width}%"></span>`)
+    .join("");
+  return container;
+}
+
 function svgElement<K extends keyof SVGElementTagNameMap>(
   name: K,
   attributes: Record<string, string>
@@ -460,6 +532,7 @@ export class WebGitGraphElement extends HTMLElementBase {
   #collapsedDirs = new Set<string>();
   #detailsElement?: HTMLElement;
   #detailsSignature?: string;
+  #detailsPending = false;
   #loading = false;
   #loadingMore = false;
   #error?: string;
@@ -646,6 +719,7 @@ export class WebGitGraphElement extends HTMLElementBase {
     this.#selectedOid = undefined;
     this.#compareOid = undefined;
     this.#details = undefined;
+    this.#detailsPending = false;
     this.#comparison = undefined;
     this.#error = undefined;
     this.#collapsedDirs.clear();
@@ -699,9 +773,11 @@ export class WebGitGraphElement extends HTMLElementBase {
     this.#selectedOid = baseOid;
     this.#compareOid = headOid;
     this.#fileDiff = undefined;
+    this.#comparison = undefined;
+    this.#detailsPending = true;
     this.#collapsedDirs.clear();
     this.#renderWindow();
-    this.#renderDetailsPanel(true);
+    this.#renderDetailsPanel();
     try {
       this.#comparison = await this.#provider.compare(
         this.#page.repositoryId,
@@ -1219,7 +1295,17 @@ export class WebGitGraphElement extends HTMLElementBase {
     }
     if (this.#loading && this.#page.commits.length === 0) {
       spacer.style.height = "100%";
-      windowElement.innerHTML = `<div class="loading"><slot name="loading">Reading the commit DAG…</slot></div>`;
+      // A skeleton of the history it is about to become, rather than a bare
+      // line of text: the panel already looks like the graph while Git is read,
+      // so the first paint is a settling rather than a jump.
+      windowElement.innerHTML = `
+        <div class="loading-view">
+          <div class="pending pending-rows" aria-hidden="true">${PENDING_ROW_WIDTHS.map(
+            (width) =>
+              `<div class="pending-row"><span class="pending-dot"></span><span class="pending-bar" style="width:${width}%"></span></div>`
+          ).join("")}</div>
+          <p class="pending-label"><slot name="loading">Reading the commit DAG…</slot></p>
+        </div>`;
       return;
     }
     if (this.#error && this.#page.commits.length === 0) {
@@ -1423,8 +1509,6 @@ export class WebGitGraphElement extends HTMLElementBase {
       this.#rowTop(row, selectedIndex) -
       this.#rowTop(start, selectedIndex) +
       this.#rowHeight * 0.5;
-    const selectedNode =
-      selectedIndex >= 0 ? this.#layout.nodes.find((node) => node.row === selectedIndex) : undefined;
     for (const segment of this.#layout.segments) {
       if (segment.to.row < start || segment.from.row >= end) continue;
       const fromRow = Math.max(start, segment.from.row);
@@ -1433,10 +1517,7 @@ export class WebGitGraphElement extends HTMLElementBase {
       const x2 = x(segment.to.lane);
       const y1 = y(fromRow);
       const y2 = y(toRow);
-      const anchorTop =
-        selectedNode !== undefined &&
-        segment.from.row === selectedIndex &&
-        segment.from.lane === selectedNode.lane;
+      const anchorTop = segment.anchor === "from";
       svg.append(
         svgElement("path", {
           d: this.#segmentPath(x1, x2, y1, y2, anchorTop),
@@ -1500,11 +1581,26 @@ export class WebGitGraphElement extends HTMLElementBase {
 
   async #loadDetails(commit: GitGraphCommit): Promise<void> {
     if (!this.#provider?.getCommitDetails) {
+      this.#detailsPending = false;
       this.#details = { commit, refs: this.#page.refs.filter((ref) => ref.target === commit.oid), changes: [] };
       this.#renderDetailsPanel();
       return;
     }
-    this.#renderDetailsPanel(true);
+    // The pending flag lives on the instance rather than in an argument because
+    // every render path reaches the panel — a scroll tick re-renders the window,
+    // which renders the panel too. Passing "waiting" only here let those other
+    // renders paint an empty file tree, so opening a commit flashed
+    // "No file changes." before the real answer arrived.
+    //
+    // Re-reading the commit that is already open (every background refresh does
+    // that) keeps the answer on screen instead: it is still true until the new
+    // one lands, so nothing has to blink.
+    const reread = this.#details?.commit.oid === commit.oid;
+    if (!reread) {
+      this.#details = undefined;
+      this.#detailsPending = true;
+      this.#renderDetailsPanel();
+    }
     try {
       const details = await this.#provider.getCommitDetails(
         this.#page.repositoryId,
@@ -1516,10 +1612,12 @@ export class WebGitGraphElement extends HTMLElementBase {
       if (this.#selectedOid !== commit.oid) return;
       this.#emitError(error);
     }
+    this.#detailsPending = false;
     this.#renderDetailsPanel();
   }
 
   #renderDetailsPanel(waiting = false): void {
+    const pending = waiting || this.#detailsPending;
     const details = this.#root.querySelector<HTMLElement>(".inline-details");
     if (!details || !this.#selectedOid) return;
     // Scrolling re-renders the window on every tick; rebuilding identical panel
@@ -1528,7 +1626,7 @@ export class WebGitGraphElement extends HTMLElementBase {
     const signature = JSON.stringify([
       this.#selectedOid,
       this.#compareOid,
-      waiting,
+      pending,
       this.#details?.commit.oid,
       this.#details?.changes.length,
       Boolean(this.#comparison),
@@ -1546,16 +1644,19 @@ export class WebGitGraphElement extends HTMLElementBase {
     const summary = details.querySelector<HTMLElement>(".details-summary")!;
     const files = details.querySelector<HTMLElement>(".details-files")!;
     if (this.#compareOid) {
-      if (waiting || !this.#comparison) {
-        summary.innerHTML = `<div class="loading">Calculating tree difference…</div>`;
+      if (pending || !this.#comparison) {
+        summary.innerHTML = `<p class="pending-label">Calculating tree difference…</p>`;
+        summary.append(pendingBars(PENDING_FILE_WIDTHS.slice(0, 3)));
+        files.append(pendingBars(PENDING_FILE_WIDTHS));
         return;
       }
       this.#renderComparison(summary, files, this.#comparison);
       return;
     }
     const commit = this.#details?.commit ?? this.#page.commits.find((item) => item.oid === this.#selectedOid);
-    if (!commit || waiting) {
-      summary.innerHTML = `<div class="loading">Reading commit object…</div>`;
+    if (!commit) {
+      summary.innerHTML = `<p class="pending-label">Reading commit object…</p>`;
+      summary.append(pendingBars(PENDING_FILE_WIDTHS.slice(0, 3)));
       return;
     }
     const meta = document.createElement("dl");
@@ -1608,6 +1709,12 @@ export class WebGitGraphElement extends HTMLElementBase {
       actions.append(open);
     }
     summary.append(actions);
+    // Everything above is already known from the commit row, so it paints at
+    // once and only the file list — the part that needs a Git call — waits.
+    if (pending) {
+      files.append(pendingBars(PENDING_FILE_WIDTHS));
+      return;
+    }
     const changes = this.#details?.changes ?? [];
     // A commit's file diffs run from its first parent; the working-tree
     // pseudo commit lists HEAD there, so the same shape covers both. Root
@@ -1793,6 +1900,7 @@ export class WebGitGraphElement extends HTMLElementBase {
     this.#selectedOid = undefined;
     this.#compareOid = undefined;
     this.#details = undefined;
+    this.#detailsPending = false;
     this.#comparison = undefined;
     this.#fileDiff = undefined;
     this.#collapsedDirs.clear();
@@ -1829,11 +1937,13 @@ export class WebGitGraphElement extends HTMLElementBase {
   async #load(append: boolean, preserveView = false): Promise<void> {
     if (!this.#provider || (append && !this.#page.hasMore)) return;
     this.#abort?.abort();
-    this.#abort = new AbortController();
+    const abort = new AbortController();
+    this.#abort = abort;
     const view = preserveView
       ? {
           scrollTop: this.#root.querySelector<HTMLElement>(".scroller")?.scrollTop ?? 0,
-          selectedOid: this.#selectedOid
+          selectedOid: this.#selectedOid,
+          details: this.#details
         }
       : undefined;
     // A preserving reload keeps the current rows on screen while it runs, so
@@ -1841,6 +1951,9 @@ export class WebGitGraphElement extends HTMLElementBase {
     this.#loading = !append && !preserveView;
     this.#loadingMore = append;
     this.#error = undefined;
+    // Hosts read aria-busy to know when the first history has landed — the
+    // VS Code webview keeps its own boot animation up until it clears.
+    this.setAttribute("aria-busy", "true");
     this.#renderWindow();
     try {
       const page = await this.#provider.getHistory({
@@ -1849,7 +1962,7 @@ export class WebGitGraphElement extends HTMLElementBase {
         cursor: append ? this.#page.cursor : undefined,
         limit: 200,
         includeWorkingTree: true,
-        signal: this.#abort.signal
+        signal: abort.signal
       });
       if (append) this.appendPage(page);
       else {
@@ -1857,11 +1970,13 @@ export class WebGitGraphElement extends HTMLElementBase {
         if (view) this.#restoreView(view);
       }
     } catch (error) {
-      if (this.#abort.signal.aborted) return;
+      if (abort.signal.aborted) return;
       this.#emitError(error);
     } finally {
       this.#loading = false;
       this.#loadingMore = false;
+      // A load that has been superseded must not report the newer one as done.
+      if (this.#abort === abort) this.setAttribute("aria-busy", "false");
       this.#renderWindow();
     }
   }
@@ -1871,12 +1986,19 @@ export class WebGitGraphElement extends HTMLElementBase {
    * animation and the scroll offset is written back synchronously, so a refresh
    * is invisible when the history has not changed.
    */
-  #restoreView(view: { scrollTop: number; selectedOid?: string }): void {
+  #restoreView(view: {
+    scrollTop: number;
+    selectedOid?: string;
+    details?: GitGraphCommitDetails;
+  }): void {
     const commit = view.selectedOid
       ? this.#page.commits.find((item) => item.oid === view.selectedOid)
       : undefined;
     if (commit) {
       this.#selectedOid = commit.oid;
+      // setData() cleared the panel; putting the previous answer back before the
+      // re-read starts is what keeps a background refresh invisible.
+      if (view.details?.commit.oid === commit.oid) this.#details = view.details;
       void this.#loadDetails(commit);
     }
     this.#renderWindow();

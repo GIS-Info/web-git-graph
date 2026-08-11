@@ -514,6 +514,44 @@ function webviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): string 
     label { color: var(--vscode-descriptionForeground); font-size: 12px; }
     select { min-width: 220px; color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); border: 1px solid var(--vscode-dropdown-border); }
     web-git-graph { min-height: 0; border: 0; width: 100%; height: 100%; }
+    /* Painted straight from the initial HTML, before the module script has even
+       been fetched, so the panel never shows a bare white (or bare dark) frame
+       while the extension host is starting up and Git is first read. */
+    #boot {
+      position: fixed; inset: 0; z-index: 10;
+      display: grid; place-items: center; gap: 18px;
+      background: var(--vscode-editor-background);
+      transition: opacity 260ms ease-out;
+    }
+    /* Generously blurred: an unblurred radial gradient this large bands into
+       visible rings on a flat editor background. */
+    #boot::before {
+      content: ""; position: absolute; inset: -30%;
+      background:
+        radial-gradient(52% 46% at 28% 30%, color-mix(in srgb, var(--vscode-focusBorder, #3794ff) 16%, transparent), transparent 68%),
+        radial-gradient(48% 42% at 72% 68%, color-mix(in srgb, var(--vscode-charts-purple, #b180d7) 13%, transparent), transparent 68%);
+      filter: blur(72px);
+      animation: boot-drift 7s ease-in-out infinite;
+    }
+    /* The same tint reads far heavier on a light background, and a high
+       contrast theme wants no decorative colour at all. */
+    body.vscode-light #boot::before { filter: blur(72px) opacity(0.5); }
+    body.vscode-high-contrast #boot::before,
+    body.vscode-high-contrast-light #boot::before { display: none; }
+    #boot p {
+      position: relative; margin: 0;
+      color: var(--vscode-descriptionForeground); font-size: 12px;
+      animation: boot-breathe 2.6s ease-in-out infinite;
+    }
+    #boot.done { opacity: 0; pointer-events: none; }
+    @keyframes boot-breathe { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
+    @keyframes boot-drift {
+      0%, 100% { opacity: 0.55; transform: scale(1) translate3d(0, 0, 0); }
+      50% { opacity: 1; transform: scale(1.12) translate3d(0, -2%, 0); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #boot::before, #boot p { animation: none; }
+    }
   </style>
 </head>
 <body>
@@ -522,6 +560,7 @@ function webviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): string 
     <select id="repository" aria-label="Repository"></select>
   </header>
   <web-git-graph id="graph" hosted></web-git-graph>
+  <div id="boot" role="status" aria-live="polite"><p>Opening the repository…</p></div>
   <script type="module" nonce="${nonce}" src="${script.toString()}"></script>
 </body>
 </html>`;

@@ -16,6 +16,14 @@ export interface GitGraphSegment {
   to: GitGraphPoint;
   colour: number;
   dangling?: boolean;
+  /**
+   * Which endpoint the lane transition belongs to. A segment leaving a merge
+   * node is anchored to `from`; a segment arriving at a commit that absorbs a
+   * lane is anchored to `to`. Renderers need this when extra space is inserted
+   * between the two rows (an expanded commit) so the curve keeps hugging its
+   * node instead of drifting across the gap.
+   */
+  anchor?: "from" | "to";
 }
 
 export interface GitGraphLaneState {
@@ -112,7 +120,8 @@ export function layoutGitGraph(
       segments.push({
         from: { lane: lane.lane, row: lane.fromRow },
         to: { lane: primary.lane, row },
-        colour: lane.colour
+        colour: lane.colour,
+        anchor: "to"
       });
     }
 
@@ -138,7 +147,8 @@ export function layoutGitGraph(
         segments.push({
           from: { lane: primary.lane, row },
           to: { lane: existing.lane, row: row + 1 },
-          colour: existing.colour
+          colour: existing.colour,
+          anchor: "from"
         });
         continue;
       }
@@ -154,7 +164,8 @@ export function layoutGitGraph(
       segments.push({
         from: { lane: primary.lane, row },
         to: { lane, row: row + 1 },
-        colour
+        colour,
+        anchor: "from"
       });
     }
   }
