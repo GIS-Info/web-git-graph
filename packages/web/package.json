@@ -1,6 +1,6 @@
 {
   "name": "@web-git-graph/web",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "Framework-free Git history graph Web Component for coding-agent UIs, IDE webviews, and browsers — lanes, search, compare, and pluggable providers.",
   "type": "module",
   "license": "MIT",

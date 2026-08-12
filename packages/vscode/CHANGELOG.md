@@ -5,11 +5,16 @@ Each release lists Chinese first; the English notes are folded under "English".
 
 ## Unreleased
 
+## 1.0.7
+
 - 展开某个提交时泳道不再中断：图会画在内嵌详情面板之上，且每条过渡曲线都锚定在
   它所属的节点上，与 vscode-git-graph 的表现一致。
 - 扩展宿主启动、读取第一页历史期间，面板会绘制呼吸式渐变，打开图不再闪一下空白。
 - 打开提交会立刻显示元信息，并在文件列表位置显示呼吸式占位，而不是短暂地声称
   “No file changes”。后台刷新时，已展开提交的文件列表会保留在屏幕上。
+- 面向人的文档改为中文在前、英文在后，包括本插件的 README 与更新日志。
+- 在线演示新增全屏页：`https://gis-info.github.io/web-git-graph/graph.html?repo=owner/name`
+  可以直接打开某个 GitHub 仓库的图，并提供可放进 README 的徽章。
 
 <details>
 <summary>English</summary>
@@ -23,6 +28,11 @@ Each release lists Chinese first; the English notes are folded under "English".
   where the file list will be, instead of briefly claiming "No file changes."
   A background refresh keeps the open commit's file list on screen while it is
   re-read.
+- Human-facing docs are now Chinese first and English second, including this
+  extension's README and changelog.
+- The live demo gained a fullscreen page:
+  `https://gis-info.github.io/web-git-graph/graph.html?repo=owner/name` opens a
+  GitHub repository's graph directly, and ships a badge for your README.
 
 </details>
 

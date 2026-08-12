@@ -1,6 +1,6 @@
 {
   "name": "@web-git-graph/protocol",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "Transport-neutral Git history protocol (DTOs, JSON Schema, OpenAPI, errors) for Web Git Graph and coding-agent backends.",
   "type": "module",
   "license": "MIT",

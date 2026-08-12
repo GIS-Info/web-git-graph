@@ -1,6 +1,6 @@
 {
   "name": "@web-git-graph/node",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "Read-only local Git HTTP backend and CLI for Web Git Graph — safe history/diff API for agent UIs and browsers.",
   "type": "module",
   "license": "MIT",
