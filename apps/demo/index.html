@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       name="description"
-      content="Web Git Graph is a framework-free, embeddable Git history graph for browsers and local repositories."
+      content="Web Git Graph 是面向浏览器与本地仓库的零框架、可嵌入 Git 历史图。Web Git Graph is a framework-free, embeddable Git history graph for browsers and local repositories."
     />
     <meta name="theme-color" content="#f3f1eb" />
     <link rel="icon" type="image/svg+xml" href="./brand/web-git-graph-logo.svg" />
@@ -181,6 +181,12 @@
             <div class="lab-identity">
               <span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
               <h3 data-i18n="demo.history">Repository history</h3>
+              <a class="stage-link" id="fullscreen-link" href="./graph.html" target="_blank" rel="noopener">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M9 4H4v5M15 4h5v5M15 20h5v-5M9 20H4v-5"></path>
+                </svg>
+                <span data-i18n="demo.fullscreen">Fullscreen</span>
+              </a>
             </div>
             <form id="repo-form">
               <label for="repository" data-i18n="demo.repoLabel">GitHub repository</label>
@@ -209,6 +215,34 @@
             </p>
           </div>
           <web-git-graph id="graph" theme="light"></web-git-graph>
+
+          <div class="share-card">
+            <h3 data-i18n="share.title">Share this graph</h3>
+            <p data-i18n="share.body">
+              The fullscreen page reads the repository from its URL, so a link
+              opens straight into that graph. Drop the badge into a README and
+              readers reach it in one click.
+            </p>
+            <label class="share-field">
+              <span data-i18n="share.url">Fullscreen link</span>
+              <code id="share-url"></code>
+              <button type="button" class="copy-button" data-copy="" data-i18n="common.copy">Copy</button>
+            </label>
+            <label class="share-field">
+              <span data-i18n="share.markdown">README badge (Markdown)</span>
+              <code id="share-markdown"></code>
+              <button type="button" class="copy-button" data-copy="" data-i18n="common.copy">Copy</button>
+            </label>
+            <label class="share-field">
+              <span data-i18n="share.html">HTML anchor</span>
+              <code id="share-html"></code>
+              <button type="button" class="copy-button" data-copy="" data-i18n="common.copy">Copy</button>
+            </label>
+            <p class="share-preview">
+              <img src="./brand/git-graph-badge.svg" alt="git graph: view live" width="160" height="20" />
+              <span data-i18n="share.preview">Badge preview</span>
+            </p>
+          </div>
         </div>
       </section>
 

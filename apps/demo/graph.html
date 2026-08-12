@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="全屏查看任意公开 GitHub 仓库的提交历史图。Fullscreen commit graph for any public GitHub repository."
+    />
+    <meta name="theme-color" content="#f3f1eb" />
+    <link rel="icon" type="image/svg+xml" href="./brand/web-git-graph-logo.svg" />
+    <title>提交历史图 — Web Git Graph</title>
+  </head>
+  <body class="stage-page">
+    <header class="stage-bar">
+      <a class="wordmark" href="./" aria-label="Web Git Graph home">
+        <span class="logo-frame">
+          <img src="./brand/web-git-graph-logo.svg" alt="" />
+        </span>
+        <span>Web Git Graph</span>
+      </a>
+
+      <form id="repo-form" class="stage-form">
+        <label class="visually-hidden" for="repository" data-i18n="stage.repoLabel">GitHub repository</label>
+        <div class="repo-control">
+          <input
+            id="repository"
+            name="repository"
+            spellcheck="false"
+            autocomplete="off"
+            autocapitalize="off"
+            data-i18n-placeholder="stage.repoPlaceholder"
+            placeholder="owner/name 或 https://github.com/owner/name"
+          />
+          <button type="submit" data-i18n="stage.load">Load</button>
+        </div>
+      </form>
+
+      <div class="header-actions">
+        <button
+          class="ghost-button"
+          id="share-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="share-sheet"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 13v6a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-6M12 15V4M8 8l4-4 4 4"></path>
+          </svg>
+          <span data-i18n="stage.share">Share</span>
+        </button>
+        <div class="language-switch" aria-label="Language">
+          <button type="button" data-language="en" aria-pressed="false">EN</button>
+          <button type="button" data-language="zh" aria-pressed="true">中文</button>
+        </div>
+        <button class="theme-switch" id="theme-switch" type="button" aria-label="切换到深色主题">
+          <svg class="sun" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="3.5"></circle>
+            <path d="M12 2v2.2M12 19.8V22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2 12h2.2M19.8 12H22M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"></path>
+          </svg>
+          <svg class="moon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M20 15.2A8.2 8.2 0 0 1 8.8 4a8.2 8.2 0 1 0 11.2 11.2Z"></path>
+          </svg>
+        </button>
+        <a
+          class="github-button"
+          id="source-link"
+          href="https://github.com/GIS-Info/web-git-graph"
+          target="_blank"
+          rel="noopener"
+          aria-label="Open the repository on GitHub"
+        >
+          <span>GitHub</span><span aria-hidden="true">↗</span>
+        </a>
+      </div>
+    </header>
+
+    <div class="stage-status status-line" id="status-line">
+      <span class="status-mark" aria-hidden="true"></span>
+      <p id="status" data-i18n="stage.statusEmpty">
+        输入一个公开 GitHub 仓库，或在地址栏使用 ?repo=owner/name。
+      </p>
+      <label class="stage-token" for="github-token">
+        <span data-i18n="stage.tokenLabel">Token</span>
+        <input
+          id="github-token"
+          name="token"
+          type="password"
+          spellcheck="false"
+          autocomplete="off"
+          data-i18n-placeholder="stage.tokenPlaceholder"
+          placeholder="触发限流时粘贴 GitHub token"
+        />
+      </label>
+    </div>
+
+    <main class="stage-main">
+      <web-git-graph id="graph" theme="light"></web-git-graph>
+      <div class="stage-empty" id="stage-empty">
+        <h1 data-i18n="stage.emptyTitle">全屏查看任意公开仓库的提交历史</h1>
+        <p data-i18n="stage.emptyBody">
+          在上方输入 owner/name，或者把仓库直接写进地址栏。
+        </p>
+        <code>graph.html?repo=owner/name</code>
+        <div class="stage-examples">
+          <span data-i18n="stage.examples">试试</span>
+          <button type="button" data-repo="GIS-Info/web-git-graph">GIS-Info/web-git-graph</button>
+          <button type="button" data-repo="react/react">react/react</button>
+          <button type="button" data-repo="vuejs/core">vuejs/core</button>
+        </div>
+      </div>
+    </main>
+
+    <section class="share-sheet" id="share-sheet" aria-labelledby="share-title" hidden>
+      <header>
+        <h2 id="share-title" data-i18n="share.title">分享这张图</h2>
+        <button type="button" id="share-close" aria-label="Close" data-i18n-aria="share.close">✕</button>
+      </header>
+      <p data-i18n="share.body">
+        把下面的链接发出去，或者把徽章放进仓库的 README，读者点一下就能看到这张图。
+      </p>
+
+      <label class="share-field">
+        <span data-i18n="share.url">全屏链接</span>
+        <code id="share-url"></code>
+        <button type="button" class="copy-button" data-copy="" data-i18n="common.copy">Copy</button>
+      </label>
+
+      <label class="share-field">
+        <span data-i18n="share.markdown">README 徽章（Markdown）</span>
+        <code id="share-markdown"></code>
+        <button type="button" class="copy-button" data-copy="" data-i18n="common.copy">Copy</button>
+      </label>
+
+      <label class="share-field">
+        <span data-i18n="share.html">HTML 链接标签</span>
+        <code id="share-html"></code>
+        <button type="button" class="copy-button" data-copy="" data-i18n="common.copy">Copy</button>
+      </label>
+
+      <p class="share-preview">
+        <img src="./brand/git-graph-badge.svg" alt="git graph: view live" width="160" height="20" />
+        <span data-i18n="share.preview">徽章预览</span>
+      </p>
+    </section>
+
+    <script type="module" src="/src/graph.ts"></script>
+  </body>
+</html>

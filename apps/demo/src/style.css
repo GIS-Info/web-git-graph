@@ -916,6 +916,252 @@ table.params td:nth-child(2) { white-space: nowrap; }
 }
 .protocol-page .closing { margin-top: 96px; }
 
+/* ---------- fullscreen stage (graph.html) ---------- */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.stage-page {
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  overflow: hidden;
+}
+/* The stage has no scrollable page behind it, so the ambient dot grid would
+   only show through the graph's own background. */
+.stage-page::before { display: none; }
+.stage-bar {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 18px;
+  padding: 0 18px;
+  height: 60px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.stage-form { display: flex; justify-content: center; min-width: 0; }
+.stage-form .repo-control { width: min(520px, 100%); }
+.stage-form .repo-control input { width: auto; }
+.ghost-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--surface-strong);
+  font: 600 10px "Recursive Variable", monospace;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+.ghost-button:hover { color: var(--ink); border-color: var(--line-strong); }
+.ghost-button svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.stage-status {
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 60%, var(--page));
+}
+.stage-status p { flex: 1; min-width: 0; }
+.stage-status[data-state="rateLimited"] {
+  padding: 6px 18px;
+  border-radius: 0;
+  border-width: 0 0 1px;
+}
+.stage-token {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  margin: 0;
+}
+.stage-token span {
+  color: var(--faint);
+  font: 560 9px "Recursive Variable", monospace;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+}
+.stage-token input {
+  width: 210px;
+  height: 24px;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  outline: 0;
+  padding: 0 9px;
+  color: var(--graph-ink);
+  background: var(--graph-bg);
+  font: 11px "Recursive Variable", monospace;
+}
+.stage-token input:focus { border-color: var(--green); }
+.stage-main { min-height: 0; padding: 14px 18px 18px; }
+.stage-main web-git-graph {
+  height: 100%;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--graph-bg);
+}
+/* Without a repository the component would only render "no commits", so the
+   stage explains itself instead. */
+.stage-page[data-view="empty"] .stage-main web-git-graph { display: none; }
+.stage-page:not([data-view="empty"]) .stage-empty { display: none; }
+.stage-empty {
+  height: 100%;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 14px;
+  padding: 24px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 12px;
+  text-align: center;
+  background: var(--surface);
+}
+.stage-empty h1 { margin: 0; max-width: 22ch; font-size: clamp(20px, 3vw, 30px); letter-spacing: -.03em; }
+.stage-empty p { margin: 0; max-width: 46ch; color: var(--muted); font-size: 13.5px; line-height: 1.6; }
+.stage-empty > code {
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--green);
+  background: var(--surface-strong);
+  font-size: 12px;
+}
+.stage-examples { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }
+.stage-examples span {
+  color: var(--faint);
+  font: 560 9px "Recursive Variable", monospace;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+}
+.stage-examples button {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--surface-strong);
+  font: 11px "Recursive Variable", monospace;
+}
+.stage-examples button:hover { color: var(--green); border-color: color-mix(in srgb, var(--green) 45%, var(--line)); }
+.share-sheet {
+  position: fixed;
+  top: 66px;
+  right: 18px;
+  z-index: 30;
+  width: min(440px, calc(100vw - 36px));
+  display: grid;
+  gap: 12px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-strong);
+  box-shadow: 0 22px 60px var(--shadow);
+}
+.share-sheet[hidden] { display: none; }
+.share-sheet header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.share-sheet h2 { margin: 0; font-size: 15px; letter-spacing: -.02em; }
+.share-sheet > p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
+.share-sheet header button {
+  border: 0;
+  padding: 2px 6px;
+  color: var(--faint);
+  background: transparent;
+  font-size: 12px;
+}
+.share-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 0;
+}
+.share-field span {
+  grid-column: 1 / -1;
+  color: var(--faint);
+  font: 560 9px "Recursive Variable", monospace;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+}
+.share-field code {
+  overflow: hidden;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--graph-ink);
+  background: var(--graph-bg);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.share-preview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 2px 0 0;
+  color: var(--faint);
+  font: 10px "Recursive Variable", monospace;
+}
+
+/* ---------- README badge on the landing page ---------- */
+.share-card {
+  display: grid;
+  gap: 12px;
+  margin-top: 18px;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface) 70%, var(--page));
+}
+.share-card h3 { margin: 0; font-size: 15px; letter-spacing: -.02em; }
+.share-card > p { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.6; }
+.share-card .share-field code { background: var(--surface-strong); }
+.stage-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--surface-strong);
+  font: 600 9.5px "Recursive Variable", monospace;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  text-decoration: none;
+}
+.stage-link:hover { color: var(--green); border-color: color-mix(in srgb, var(--green) 45%, var(--line)); }
+.stage-link svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 /* ---------- motion ---------- */
 .reveal { transition: opacity 700ms ease, transform 700ms cubic-bezier(.2, .75, .25, 1); }
 .motion .reveal:not(.is-visible) { opacity: 0; transform: translateY(24px); }
@@ -962,6 +1208,21 @@ table.params td:nth-child(2) { white-space: nowrap; }
   .footer-inner p { display: none; }
 }
 
+@media (max-width: 900px) {
+  .stage-bar {
+    height: auto;
+    grid-template-columns: 1fr auto;
+    gap: 10px;
+    padding: 10px 14px;
+  }
+  .stage-form { grid-column: 1 / -1; order: 3; }
+  .stage-status { flex-wrap: wrap; padding: 6px 14px; }
+  .stage-token { width: 100%; }
+  .stage-token input { flex: 1; width: auto; }
+  .stage-main { padding: 10px 12px 12px; }
+  .share-sheet { top: auto; bottom: 12px; right: 12px; left: 12px; width: auto; }
+}
+
 @media (max-width: 560px) {
   .wordmark > span:last-child { display: none; }
   .language-switch button { padding: 0 7px; }
@@ -981,6 +1242,21 @@ table.params td:nth-child(2) { white-space: nowrap; }
   .footer-inner { min-height: 86px; }
   .endpoint header { flex-wrap: wrap; }
   .endpoint header code { font-size: 11px; }
+}
+
+@media (max-width: 560px) {
+  /* The stage trades vertical room for the graph, so its input stays inline
+     instead of stacking the way the landing page's does. */
+  .stage-form .repo-control {
+    height: 34px;
+    flex-direction: row;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--graph-bg);
+  }
+  .stage-form .repo-control input { height: auto; border: 0; border-radius: 0; background: transparent; }
+  .stage-form .repo-control button { height: auto; margin-top: 0; border-radius: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {

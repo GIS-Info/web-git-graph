@@ -11,6 +11,13 @@ description: >-
 
 # Web Git Graph
 
+用 `<web-git-graph>` 嵌入零框架、只读的 Git 历史图。本文件是给 agent 读的执行契约，
+正文保持英文；面向人的中文文档见 [README](../../README.md) 与
+[教程索引](../../docs/recipes/README.md)。
+
+This file is an execution contract read by agents, so its body stays in English.
+Human-facing docs are bilingual (Chinese first): see the links above.
+
 ## Quick decision
 
 | Need | Do this |
@@ -20,6 +27,7 @@ description: >-
 | Local disk repo | `npx @web-git-graph/node serve` + `HttpGitGraphProvider` |
 | Own API / MCP | Implement `GitGraphProvider` |
 | Types / OpenAPI only | `@web-git-graph/protocol` (+ `/http` for `OPENAPI_DOCUMENT`) |
+| Just show a repo's graph, no code | Link `https://gis-info.github.io/web-git-graph/graph.html?repo=owner/name` |
 
 ## Minimal template
 

@@ -1,7 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { multiLaneFixture } from "./fixtures/multi-lane";
 
-const BACKEND_DEMO = "/web-git-graph/?backend=http://127.0.0.1:4174&repository=local";
+const BACKEND_URL = "http://127.0.0.1:4174";
+const BACKEND_DEMO = `/web-git-graph/?backend=${BACKEND_URL}&repository=local`;
 
 // Web fonts finishing to load between two measurements shifts the layout by a
 // pixel and breaks geometry and pixel assertions on slower CI runners.
@@ -511,4 +512,70 @@ test("connects the demo to the local Node backend through HTTP", async ({ page }
   await firstFile.click();
   await expect(graph.locator(".inline-details .patch")).toBeVisible();
   await expect(firstFile).toHaveClass(/active/);
+});
+
+test("opens the fullscreen stage straight from a backend URL", async ({ page }) => {
+  await gotoDemo(page, `/web-git-graph/graph.html?backend=${BACKEND_URL}&repository=local`);
+  const graph = page.locator("web-git-graph");
+
+  await expect(page.locator("#status")).toContainText("127.0.0.1:4174");
+  await expect(graph.locator(".repository-name")).toHaveText("web-git-graph");
+  // The stage is the page: the graph fills it instead of sitting in a section.
+  const height = await graph.evaluate((element) => element.getBoundingClientRect().height);
+  expect(height).toBeGreaterThan(600);
+});
+
+test("the stage reads its repository from the URL and offers it back as a link", async ({ page }) => {
+  // The graph itself needs github.com; the link building under test does not.
+  await page.route("https://api.github.com/**", (route) => route.abort());
+  await gotoDemo(page, "/web-git-graph/graph.html?repo=octocat/Hello-World");
+
+  await expect(page.locator("#repository")).toHaveValue("octocat/Hello-World");
+  await expect(page.locator("#source-link")).toHaveAttribute(
+    "href",
+    "https://github.com/octocat/Hello-World"
+  );
+  await expect(page).toHaveTitle(/octocat\/Hello-World/);
+
+  await expect(page.locator("#share-sheet")).toBeHidden();
+  await page.locator("#share-toggle").click();
+  await expect(page.locator("#share-sheet")).toBeVisible();
+  // Slashes stay literal so the link is readable in a README.
+  await expect(page.locator("#share-url")).toContainText(
+    "graph.html?repo=octocat/Hello-World"
+  );
+  await expect(page.locator("#share-markdown")).toContainText("git-graph-badge.svg");
+});
+
+test("a deep GitHub link carries its branch into the stage", async ({ page }) => {
+  await page.route("https://api.github.com/**", (route) => route.abort());
+  await gotoDemo(page, "/web-git-graph/graph.html");
+
+  await page.locator("#repository").fill("https://github.com/octocat/Hello-World/tree/release/2.x");
+  await page.locator("#repo-form button[type=submit]").click();
+
+  await expect(page).toHaveURL(/\?repo=octocat\/Hello-World&ref=release\/2\.x/);
+  await expect(page.locator("#repository")).toHaveValue("octocat/Hello-World");
+});
+
+test("the landing page assembles the fullscreen link and README badge", async ({ page }) => {
+  await gotoDemo(page);
+
+  await expect(page.locator("#fullscreen-link")).toHaveAttribute(
+    "href",
+    /graph\.html\?repo=react\/react$/
+  );
+
+  await page.locator("#repository").fill("GIS-Info/web-git-graph");
+  await expect(page.locator("#share-url")).toHaveText(
+    /graph\.html\?repo=GIS-Info\/web-git-graph$/
+  );
+  await expect(page.locator("#share-markdown")).toHaveText(
+    /^\[!\[git graph\]\(.*brand\/git-graph-badge\.svg\)\]\(.*repo=GIS-Info\/web-git-graph\)$/
+  );
+  // The copy buttons are wired to whatever the fields currently show.
+  await expect(page.locator("#share-html").locator("xpath=..").locator("[data-copy]")).toHaveAttribute(
+    "data-copy",
+    /<a href=".*repo=GIS-Info\/web-git-graph"><img src=".*git-graph-badge\.svg"/
+  );
 });

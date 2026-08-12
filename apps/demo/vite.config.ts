@@ -18,7 +18,8 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: "index.html",
-        protocol: "protocol.html"
+        protocol: "protocol.html",
+        graph: "graph.html"
       }
     }
   }

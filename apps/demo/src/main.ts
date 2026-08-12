@@ -48,6 +48,13 @@ const messages = {
     "demo.tokenLabel": "GitHub token (optional)",
     "demo.tokenPlaceholder": "Paste a token if GitHub rate-limits you — stored only in this tab",
     "demo.statusFixture": "Showing sample history from react/react (offline snapshot). Load a public repository for live data.",
+    "demo.fullscreen": "Fullscreen",
+    "share.title": "Share this graph",
+    "share.body": "The fullscreen page reads the repository from its URL, so a link opens straight into that graph. Drop the badge into a README and readers reach it in one click.",
+    "share.url": "Fullscreen link",
+    "share.markdown": "README badge (Markdown)",
+    "share.html": "HTML anchor",
+    "share.preview": "Badge preview",
     "how.kicker": "How it works",
     "how.title": "Swap the data. Keep the UI.",
     "how.description": "The component talks to one small provider interface. Change where the commits come from — the layout and interactions stay identical.",
@@ -122,6 +129,13 @@ const messages = {
     "demo.tokenLabel": "GitHub token（可选）",
     "demo.tokenPlaceholder": "若触发 GitHub 限流请粘贴 token——仅保存在本标签页",
     "demo.statusFixture": "当前展示 react/react 的离线示例历史。输入公开仓库可载入实时数据。",
+    "demo.fullscreen": "全屏",
+    "share.title": "分享这张图",
+    "share.body": "全屏页面从 URL 读取仓库，因此一个链接就能直接打开对应的图。把徽章放进 README，读者点一下即可到达。",
+    "share.url": "全屏链接",
+    "share.markdown": "README 徽章（Markdown）",
+    "share.html": "HTML 链接标签",
+    "share.preview": "徽章预览",
     "how.kicker": "工作原理",
     "how.title": "换掉数据源,界面不变。",
     "how.description": "组件只依赖一个很小的 Provider 接口。无论提交来自哪里,布局和交互都保持一致。",
@@ -177,6 +191,7 @@ const repositoryInput = document.querySelector<HTMLInputElement>("#repository")!
 const tokenInput = document.querySelector<HTMLInputElement>("#github-token")!;
 const status = document.querySelector<HTMLElement>("#status")!;
 const statusLine = document.querySelector<HTMLElement>(".status-line")!;
+const fullscreenLink = document.querySelector<HTMLAnchorElement>("#fullscreen-link")!;
 
 let statusState: StatusState = { kind: "fixture" };
 
@@ -197,6 +212,8 @@ graph.data = fixture;
 graph.theme = page.theme;
 tokenInput.value = sessionStorage.getItem(TOKEN_KEY) ?? "";
 renderStatus();
+renderShare();
+repositoryInput.addEventListener("input", renderShare);
 
 const query = new URLSearchParams(window.location.search);
 const backendUrl = query.get("backend");
@@ -212,9 +229,8 @@ if (backendUrl) {
 
 form.addEventListener("submit", (event) => {
   event.preventDefault();
-  const repository = repositoryInput.value.trim();
-  if (!repository) return;
-  const normalized = repository.replace(/^https?:\/\/github.com\//i, "").replace(/\.git$/, "");
+  const normalized = normalizeRepository(repositoryInput.value);
+  if (!normalized) return;
   const token = tokenInput.value.trim();
   if (token) sessionStorage.setItem(TOKEN_KEY, token);
   else sessionStorage.removeItem(TOKEN_KEY);
@@ -268,6 +284,50 @@ tabs.forEach((tab) => {
     });
   });
 });
+
+/** `owner/name`, tolerating clone URLs and a trailing `.git`. */
+function normalizeRepository(value: string): string {
+  return value
+    .trim()
+    .replace(/^git@github\.com:/i, "")
+    .replace(/^(?:https?:\/\/)?(?:www\.)?github\.com\//i, "")
+    .replace(/[?#].*$/, "")
+    .replace(/\.git$/i, "")
+    .replace(/^\/+|\/+$/g, "")
+    .split("/")
+    .slice(0, 2)
+    .join("/");
+}
+
+/**
+ * Keeps the fullscreen link and the README snippets in step with whatever
+ * repository is currently in the box, so the reader never has to assemble the
+ * query string by hand.
+ */
+function renderShare(): void {
+  const repository = normalizeRepository(repositoryInput.value);
+  const stage = new URL("./graph.html", window.location.href).href;
+  // Slashes stay literal: `?repo=owner/name` is what people paste into a README.
+  const link = repository.includes("/")
+    ? `${stage}?repo=${encodeURIComponent(repository).replace(/%2F/g, "/")}`
+    : stage;
+  const badge = new URL("./brand/git-graph-badge.svg", window.location.href).href;
+  fullscreenLink.href = link;
+  const snippets = {
+    "share-url": link,
+    "share-markdown": `[![git graph](${badge})](${link})`,
+    "share-html": `<a href="${link}"><img src="${badge}" alt="git graph" height="20" /></a>`
+  };
+  for (const [id, snippet] of Object.entries(snippets)) {
+    const field = document.querySelector<HTMLElement>(`#${id}`)!;
+    field.textContent = snippet;
+    // initPage's copy handler reads data-copy at click time, so rewriting the
+    // attribute is enough to keep the buttons current.
+    field.parentElement
+      ?.querySelector<HTMLButtonElement>("[data-copy]")
+      ?.setAttribute("data-copy", snippet);
+  }
+}
 
 function renderStatus(): void {
   statusLine.dataset.state = statusState.kind;
