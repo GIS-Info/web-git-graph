@@ -20,6 +20,36 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/GIS-Info/web-git-graph/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/GIS-Info/web-git-graph/ci.yml?branch=main&label=CI&logo=github" alt="CI status" />
+  </a>
+  <a href="./LICENSE">
+    <img src="https://img.shields.io/npm/l/%40web-git-graph%2Fweb?color=blue" alt="MIT license" />
+  </a>
+  <a href="https://nodejs.org/">
+    <img src="https://img.shields.io/node/v/%40web-git-graph%2Fnode?logo=node.js&logoColor=white" alt="Node version" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/@web-git-graph/web">
+    <img src="https://img.shields.io/npm/v/%40web-git-graph%2Fweb?logo=npm&label=%40web-git-graph%2Fweb" alt="npm version" />
+  </a>
+  <a href="https://www.npmjs.com/package/@web-git-graph/web">
+    <img src="https://img.shields.io/npm/dm/%40web-git-graph%2Fweb?logo=npm&label=downloads" alt="npm downloads per month" />
+  </a>
+  <a href="https://bundlejs.com/?q=%40web-git-graph%2Fweb">
+    <img src="https://deno.bundlejs.com/badge?q=@web-git-graph/web&badge=detailed" alt="Minified + gzipped size" />
+  </a>
+  <a href="https://marketplace.visualstudio.com/items?itemName=kian-zh.web-git-graph">
+    <img src="https://vsmarketplacebadges.dev/version-short/kian-zh.web-git-graph.svg?style=flat&label=VS%20Code&color=blue" alt="VS Code Marketplace version" />
+  </a>
+  <a href="https://marketplace.visualstudio.com/items?itemName=kian-zh.web-git-graph">
+    <img src="https://vsmarketplacebadges.dev/installs-short/kian-zh.web-git-graph.svg?style=flat&label=installs&color=blue" alt="VS Code Marketplace installs" />
+  </a>
+</p>
+
+<p align="center">
   <a href="https://gis-info.github.io/web-git-graph/graph.html?repo=GIS-Info/web-git-graph">
     <img src="https://gis-info.github.io/web-git-graph/brand/git-graph-badge.svg" alt="git graph: view live" height="20" />
   </a>
@@ -39,22 +69,22 @@
 
 ## 中文
 
-Web Git Graph 将桌面 Git 历史工具中高密度、高效率的交互方式带到任意网页。
-它提供原生 Web Component、确定性的泳道布局、可替换的数据 Provider，以及经过
-安全约束的只读本地 Git 后端，同时不把渲染器绑定到任何前端框架或服务端语言。
+Web Git Graph 把桌面 Git 客户端的提交历史界面做成一个 Web Component，可以直接
+放进网页。泳道布局是确定性的，数据来源可替换，本地仓库由一个只读的 Node 后端
+提供。渲染器不绑定前端框架，协议也不限定服务端语言。
 
-### 为什么选择 Web Git Graph？
+### 它能做什么
 
-- **零框架依赖：** `<web-git-graph>` 可用于原生 HTML、React、Vue、Svelte、
-  Angular，以及任何支持 Web Components 的环境。
-- **Provider 驱动：** 可直接读取公开 GitHub 仓库、连接 HTTP v1 后端，或通过
-  Node 提供本地 Git 仓库数据。
-- **桌面级交互：** 支持搜索、ref 过滤、虚拟滚动、原位置展开提交详情、提交比较
-  与按需文件 diff。
-- **后端无关协议：** DTO、JSON Schema 与 OpenAPI 独立于浏览器和 Node 运行时。
-- **只读设计：** 不暴露 checkout、merge、rebase、reset 等 Git 写操作。
-- **面向 coding agent：** 提供任务 recipes、`llms.txt`、`AGENTS.md` 与可安装
-  skill，方便 agent 嵌入历史图而无需自造可视化。
+- `<web-git-graph>` 是标准自定义元素，原生 HTML、React、Vue、Svelte、Angular
+  都能直接用。
+- 数据来自 Provider：公开 GitHub 仓库、任意 HTTP v1 后端，或本地仓库（经 Node
+  包）。
+- 交互对齐桌面客户端：搜索、ref 过滤、虚拟滚动、原位展开提交详情、提交比较、
+  按需加载文件 diff。
+- 协议层（DTO、JSON Schema、OpenAPI）独立于浏览器和 Node 运行时。
+- 只读。不暴露 checkout、merge、rebase、reset。
+- 给 coding agent 备好了 `llms.txt`、`AGENTS.md`、任务 recipes 和可安装 skill，
+  不必自己造一套可视化。
 
 ### 在线演示与全屏图
 
@@ -209,9 +239,9 @@ gitgraph-refresh         gitgraph-context-menu
 
 **决策树：** 公开 GitHub → `GitHubGitGraphProvider`；本地仓库 →
 `npx @web-git-graph/node serve` + `HttpGitGraphProvider`；自有 API/MCP →
-实现 `GitGraphProvider`。务必
-`import "@web-git-graph/web/register"`，用 JS 属性赋值 `provider`，并在其他
-工具改动工作区后调用 `element.refresh()`。
+实现 `GitGraphProvider`。三个容易踩的点：`provider` 要用 JS 属性赋值而不是
+HTML 属性；`import "@web-git-graph/web/register"` 不能漏；别的工具改动工作区
+之后，要自己调 `element.refresh()`。
 
 ### 本地开发
 
@@ -222,10 +252,16 @@ pnpm install
 pnpm check:boundaries
 pnpm typecheck
 pnpm test
+pnpm test:coverage
 pnpm build
 pnpm test:e2e
 pnpm pack:check
 ```
+
+`pnpm test:coverage` 在仓库根目录一次性跑完所有单元与 integration 测试，并生成
+合并后的 `coverage/lcov.info`（本地查看用，CI 不上传）。它只统计这部分测试。
+渲染器和 VS Code 宿主的运行时行为由 `pnpm test:e2e`（Playwright）覆盖，不计入
+这个数字。
 
 演示站（含全屏图页面）用 `pnpm dev` 启动，默认地址
 `http://127.0.0.1:4173/web-git-graph/`。
@@ -236,25 +272,25 @@ pnpm pack:check
 
 ## English
 
-Web Git Graph brings the dense, productive interaction model of desktop Git
-history tools to any webpage. It provides a native Web Component, deterministic
-lane layout, pluggable data providers, and a hardened read-only local Git
-backend—without coupling the renderer to a framework or server language.
+Web Git Graph packages the commit-history view of a desktop Git client as a Web
+Component you can drop into a page. Lane layout is deterministic, the data source
+is pluggable, and local repositories are served by a read-only Node backend. The
+renderer is not tied to a frontend framework, and the protocol does not assume a
+server language.
 
-### Why Web Git Graph?
+### What it does
 
-- **Framework-free:** use `<web-git-graph>` in plain HTML, React, Vue, Svelte,
-  Angular, or any environment that supports Web Components.
-- **Provider-driven:** read public GitHub repositories directly, connect an HTTP
-  v1 backend, or serve a local repository through Node.
-- **Desktop-grade interactions:** search, ref filtering, virtual scrolling,
-  inline commit details, commit comparison, and lazy file diffs.
-- **Backend-neutral protocol:** DTOs, JSON Schema, and OpenAPI remain separate
-  from browser and Node runtime concerns.
-- **Read-only by design:** no checkout, merge, rebase, reset, or other Git
-  mutation is exposed.
-- **Coding-agent ready:** task recipes, `llms.txt`, `AGENTS.md`, and an
-  installable skill so agents can embed history UIs without inventing a graph.
+- `<web-git-graph>` is a standard custom element. Plain HTML, React, Vue,
+  Svelte, and Angular all work.
+- Data arrives through a provider: a public GitHub repository, any HTTP v1
+  backend, or a local repository via the Node package.
+- Interactions match a desktop client: search, ref filtering, virtual scrolling,
+  inline commit details, commit comparison, lazy file diffs.
+- The protocol layer (DTOs, JSON Schema, OpenAPI) stays clear of browser and
+  Node runtime concerns.
+- Read-only. No checkout, merge, rebase, or reset.
+- Coding agents get `llms.txt`, `AGENTS.md`, task recipes, and an installable
+  skill, so they need not invent a graph of their own.
 
 ### Live demo and fullscreen graph
 
@@ -296,7 +332,7 @@ commit graph in one click:
 </a>
 ```
 
-Replace `OWNER/NAME` with your own repository — the badge at the top of this
+Replace `OWNER/NAME` with your own repository. The badge at the top of this
 README is exactly that.
 
 ### Quick start
@@ -406,8 +442,8 @@ author email hashes to Gravatar.
 ### For coding agents
 
 Use Web Git Graph when a coding agent / IDE host needs a **dense commit history
-panel** (lanes, search, compare, file diffs) and a **stable read-only protocol**
-— not when you need to mutate Git.
+panel** (lanes, search, compare, file diffs) and a **stable read-only protocol**.
+Not when you need to mutate Git.
 
 | Goal | Start here |
 | --- | --- |
@@ -419,9 +455,10 @@ panel** (lanes, search, compare, file diffs) and a **stable read-only protocol**
 
 **Decision tree:** public GitHub → `GitHubGitGraphProvider`; local repo →
 `npx @web-git-graph/node serve` + `HttpGitGraphProvider`; own API/MCP →
-implement `GitGraphProvider`. Always
-`import "@web-git-graph/web/register"`, assign `provider` as a JS property, and
-call `element.refresh()` after other tools change the working tree.
+implement `GitGraphProvider`. Three things that trip people up: `provider` is a
+JS property, not an HTML attribute; the `@web-git-graph/web/register` import is
+required; nothing refreshes on its own, so call `element.refresh()` after
+another tool changes the working tree.
 
 ### Development
 
@@ -432,10 +469,16 @@ pnpm install
 pnpm check:boundaries
 pnpm typecheck
 pnpm test
+pnpm test:coverage
 pnpm build
 pnpm test:e2e
 pnpm pack:check
 ```
+
+`pnpm test:coverage` runs every unit and integration suite from the repo root in
+one pass and emits a merged `coverage/lcov.info` for local inspection (CI does
+not upload it). It measures those suites only. Renderer and VS Code host runtime
+behaviour is covered by `pnpm test:e2e` (Playwright) instead.
 
 `pnpm dev` serves the demo site — including the fullscreen graph page — at
 `http://127.0.0.1:4173/web-git-graph/`.

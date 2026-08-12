@@ -13,12 +13,14 @@
     "docs:llms": "node scripts/build-llms-full.mjs",
     "lint": "pnpm check:boundaries && pnpm -r --if-present lint",
     "test": "pnpm -r --if-present test && vitest run integration",
+    "test:coverage": "vitest run --coverage integration packages",
     "test:e2e": "playwright test",
     "typecheck": "pnpm -r typecheck",
     "pack:check": "pnpm --filter @web-git-graph/protocol pack:check && pnpm --filter @web-git-graph/web pack:check && pnpm --filter @web-git-graph/node pack:check"
   },
   "devDependencies": {
     "@playwright/test": "^1.55.0",
+    "@vitest/coverage-v8": "^3.2.7",
     "typescript": "^5.9.2",
     "vitest": "^3.2.4"
   }

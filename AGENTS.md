@@ -69,6 +69,7 @@ pnpm install
 pnpm check:boundaries
 pnpm typecheck
 pnpm test
+pnpm test:coverage
 pnpm build
 ```
 
@@ -144,6 +145,7 @@ pnpm install
 pnpm check:boundaries
 pnpm typecheck
 pnpm test
+pnpm test:coverage
 pnpm build
 ```
 
