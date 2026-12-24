@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, realpath, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -169,5 +169,107 @@ describe("LocalGitBackend", () => {
     await expect(
       backend.getCommitDetails("test", { kind: "commit", oid: "HEAD~1" })
     ).rejects.toMatchObject({ code: "bad_request" });
+  });
+
+  it("points annotated tags at the commit they describe", async () => {
+    const head = await git("rev-parse", "HEAD");
+    await git("tag", "-a", "v1.0.0", "-m", "release");
+    const page = await wide.getHistory("test", { includeWorkingTree: false });
+    expect(page.refs.find((ref) => ref.name === "refs/tags/v1.0.0")?.target).toBe(head);
+  });
+
+  it("does not write the index while reading the working tree", async () => {
+    const index = join(repository, ".git", "index");
+    // A stale timestamp is what makes a plain `git status` refresh the index.
+    const past = new Date(Date.now() - 3_600_000);
+    await utimes(join(repository, "README.md"), past, past);
+    const before = await readFile(index);
+    await wide.getHistory("test");
+    expect((await readFile(index)).equals(before)).toBe(true);
+  });
+
+  describe("with its own repository", () => {
+    let own = "";
+    let reader: LocalGitBackend;
+    const run = async (...args: string[]) =>
+      (
+        await exec("git", ["-C", own, ...args], { encoding: "utf8", maxBuffer: 4_000_000 })
+      ).stdout.trim();
+    const parentAndHead = async () =>
+      Promise.all(
+        ["HEAD~1", "HEAD"].map(async (name) => ({
+          kind: "commit" as const,
+          oid: await run("rev-parse", name)
+        }))
+      );
+
+    beforeAll(async () => {
+      own = await realpath(await mkdtemp(join(tmpdir(), "web-git-graph-own-")));
+      await exec("git", ["init", "-b", "main", own]);
+      await run("config", "user.name", "Graph Test");
+      await run("config", "user.email", "graph@example.test");
+      await mkdir(join(own, "app", "[id]"), { recursive: true });
+      await mkdir(join(own, "app", "i"), { recursive: true });
+      const lines = Array.from({ length: 40 }, (_, index) => `line ${index}`);
+      await writeFile(join(own, "old.txt"), `${lines.join("\n")}\n`);
+      await writeFile(join(own, "app", "[id]", "page.txt"), "one\n");
+      await writeFile(join(own, "app", "i", "page.txt"), "one\n");
+      await run("add", ".");
+      await run("commit", "-m", "initial");
+      lines[7] = "changed";
+      await rename(join(own, "old.txt"), join(own, "new.txt"));
+      await writeFile(join(own, "new.txt"), `${lines.join("\n")}\n`);
+      await writeFile(join(own, "app", "[id]", "page.txt"), "two\n");
+      await writeFile(join(own, "app", "i", "page.txt"), "two\n");
+      await run("add", ".");
+      await run("commit", "-m", "rename and edit");
+      reader = new LocalGitBackend({ repositories: { own }, allowedRoots: [own] });
+    });
+
+    it("diffs a renamed file against its previous path", async () => {
+      const [base, head] = await parentAndHead();
+      const { patch } = await reader.getFileDiff("own", base!, head!, "new.txt");
+      expect(patch).toContain("rename from old.txt");
+      expect(patch!.split("\n").filter((line) => /^\+(?!\+\+)/.test(line))).toEqual(["+changed"]);
+    });
+
+    it("treats brackets in a path literally", async () => {
+      const [base, head] = await parentAndHead();
+      const { patch } = await reader.getFileDiff("own", base!, head!, "app/[id]/page.txt");
+      expect(patch!.match(/^diff --git .*$/gm)).toEqual([
+        "diff --git a/app/[id]/page.txt b/app/[id]/page.txt"
+      ]);
+    });
+
+    it("decodes commit messages in their declared encoding", async () => {
+      const file = join(own, ".git", "GBK_MESSAGE");
+      await writeFile(file, Buffer.from([0xd6, 0xd0, 0xce, 0xc4]));
+      await run("-c", "i18n.commitEncoding=GBK", "commit", "--allow-empty", "-F", file);
+      const page = await reader.getHistory("own", { limit: 1, includeWorkingTree: false });
+      expect(page.commits[0]?.message).toBe("中文");
+    });
+
+    it("walks more tips than fit on a command line", async () => {
+      const count = 30_000;
+      const stream = Array.from(
+        { length: count },
+        (_, index) =>
+          `commit refs/heads/many\ncommitter T <t@example.test> ${1_700_000_000 + index} +0000\ndata 1\nx\n`
+      ).join("");
+      const importing = exec("git", ["-C", own, "fast-import", "--quiet"]);
+      importing.child.stdin!.end(stream);
+      await importing;
+      // One branch per commit, written as a packed file: creating them through
+      // Git would write 30,000 loose files first.
+      const tips = (await run("rev-list", "many")).split("\n");
+      const refs = tips.map((oid, index) => `${oid} refs/heads/tip-${String(index).padStart(5, "0")}`);
+      await writeFile(
+        join(own, ".git", "packed-refs"),
+        `# pack-refs with: peeled fully-peeled sorted \n${refs.join("\n")}\n`
+      );
+      const page = await reader.getHistory("own", { limit: 5, includeWorkingTree: false });
+      expect(page.refs.length).toBeGreaterThan(count);
+      expect(page.commits).toHaveLength(5);
+    }, 30_000);
   });
 });

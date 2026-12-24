@@ -13,6 +13,17 @@ import type {
 import type { GitGraphProvider } from "./provider";
 
 const ELEMENT_NAME = "web-git-graph";
+const PAGE_SIZE = 200;
+const EVENT_NAMES: ReadonlyArray<keyof WebGitGraphElementEventMap> = [
+  "gitgraph-commit-select",
+  "gitgraph-commit-open",
+  "gitgraph-compare",
+  "gitgraph-file-open",
+  "gitgraph-load-more",
+  "gitgraph-error",
+  "gitgraph-refresh",
+  "gitgraph-context-menu"
+];
 const PALETTE = ["#e3008c", "#007acc", "#00c853", "#ff8c00", "#b180d7", "#00b7c3", "#dcdcaa"];
 /**
  * Kinds whose chip takes the lane colour. Tags and stashes carry their own, and
@@ -531,12 +542,19 @@ export class WebGitGraphElement extends HTMLElementBase {
   #fileDiff?: GitGraphFileDiff;
   #collapsedDirs = new Set<string>();
   #detailsElement?: HTMLElement;
-  #detailsSignature?: string;
+  /** What the panel was last built from; see #renderDetailsPanel. */
+  #detailsSignature?: readonly unknown[];
   #detailsPending = false;
+  /** Why the open panel has no file list, when reading it failed. */
+  #detailsError?: string;
   #loading = false;
   #loadingMore = false;
+  /** Set when a next page failed, so scrolling does not keep re-requesting it. */
+  #loadMoreFailed = false;
   #error?: string;
+  /** The history request in flight, if any. */
   #abort?: AbortController;
+  #diffAbort?: AbortController;
   #rowHeight = 24;
   #overscan = 8;
   #detailsHeight = 240;
@@ -573,8 +591,8 @@ export class WebGitGraphElement extends HTMLElementBase {
   }
 
   /** Assign these on* properties instead of calling addEventListener. */
-  ongitgraphcommitsselect: ((this: WebGitGraphElement, event: WebGitGraphElementEventMap["gitgraph-commit-select"]) => void) | null = null;
-  ongitgraphcommitsopen: ((this: WebGitGraphElement, event: WebGitGraphElementEventMap["gitgraph-commit-open"]) => void) | null = null;
+  ongitgraphcommitselect: ((this: WebGitGraphElement, event: WebGitGraphElementEventMap["gitgraph-commit-select"]) => void) | null = null;
+  ongitgraphcommitopen: ((this: WebGitGraphElement, event: WebGitGraphElementEventMap["gitgraph-commit-open"]) => void) | null = null;
   ongitgraphcompare: ((this: WebGitGraphElement, event: WebGitGraphElementEventMap["gitgraph-compare"]) => void) | null = null;
   ongitgraphfileopen: ((this: WebGitGraphElement, event: WebGitGraphElementEventMap["gitgraph-file-open"]) => void) | null = null;
   ongitgraphloadmore: ((this: WebGitGraphElement, event: WebGitGraphElementEventMap["gitgraph-load-more"]) => void) | null = null;
@@ -586,6 +604,12 @@ export class WebGitGraphElement extends HTMLElementBase {
     super();
     this.#root = this.attachShadow({ mode: "open" });
     this.#root.innerHTML = `<style>${STYLES}</style><div class="shell"></div>`;
+    for (const name of EVENT_NAMES) {
+      super.addEventListener(name, (event) => {
+        const handlers = this as unknown as Record<string, ((event: Event) => void) | null>;
+        handlers[`on${name.replaceAll("-", "")}`]?.(event);
+      });
+    }
   }
 
   connectedCallback(): void {
@@ -720,8 +744,10 @@ export class WebGitGraphElement extends HTMLElementBase {
     this.#compareOid = undefined;
     this.#details = undefined;
     this.#detailsPending = false;
+    this.#detailsError = undefined;
     this.#comparison = undefined;
     this.#error = undefined;
+    this.#loadMoreFailed = false;
     this.#collapsedDirs.clear();
     this.#recompute();
     this.#root.querySelector<HTMLElement>(".scroller")?.scrollTo({ top: 0 });
@@ -729,13 +755,7 @@ export class WebGitGraphElement extends HTMLElementBase {
 
   appendPage(page: GitGraphPage): void {
     const scrollTop = this.#root.querySelector<HTMLElement>(".scroller")?.scrollTop ?? 0;
-    const seen = new Set(this.#page.commits.map((commit) => commit.oid));
-    this.#page = {
-      ...this.#page,
-      ...page,
-      commits: [...this.#page.commits, ...page.commits.filter((commit) => !seen.has(commit.oid))],
-      refs: this.#mergeRefs(this.#page.refs, page.refs)
-    };
+    this.#page = this.#joinPages(this.#page, page);
     this.#recompute();
     queueMicrotask(() => {
       const scroller = this.#root.querySelector<HTMLElement>(".scroller");
@@ -751,7 +771,8 @@ export class WebGitGraphElement extends HTMLElementBase {
     this.#selectedOid = oid;
     this.#compareOid = undefined;
     this.#comparison = undefined;
-    this.#fileDiff = undefined;
+    this.#detailsError = undefined;
+    this.#clearFileDiff();
     this.#collapsedDirs.clear();
     this.dispatchEvent(
       new CustomEvent("gitgraph-commit-select", {
@@ -772,18 +793,21 @@ export class WebGitGraphElement extends HTMLElementBase {
     if (!base || !head || !this.#provider?.compare) return;
     this.#selectedOid = baseOid;
     this.#compareOid = headOid;
-    this.#fileDiff = undefined;
+    this.#clearFileDiff();
     this.#comparison = undefined;
-    this.#detailsPending = true;
+    this.#detailsError = undefined;
     this.#collapsedDirs.clear();
     this.#renderWindow();
     this.#renderDetailsPanel();
+    const superseded = () => this.#selectedOid !== baseOid || this.#compareOid !== headOid;
     try {
-      this.#comparison = await this.#provider.compare(
+      const comparison = await this.#provider.compare(
         this.#page.repositoryId,
         revisionFor(base),
         revisionFor(head)
       );
+      if (superseded()) return;
+      this.#comparison = comparison;
       this.dispatchEvent(
         new CustomEvent("gitgraph-compare", {
           bubbles: true,
@@ -792,7 +816,9 @@ export class WebGitGraphElement extends HTMLElementBase {
         })
       );
     } catch (error) {
+      if (superseded()) return;
       this.#emitError(error);
+      this.#detailsError = this.#error;
     }
     this.#renderDetailsPanel();
   }
@@ -808,6 +834,16 @@ export class WebGitGraphElement extends HTMLElementBase {
     queueMicrotask(() => {
       this.#root.querySelector<HTMLElement>(`.row[data-oid="${CSS.escape(oid)}"]`)?.focus();
     });
+  }
+
+  #joinPages(left: GitGraphPage, right: GitGraphPage): GitGraphPage {
+    const seen = new Set(left.commits.map((commit) => commit.oid));
+    return {
+      ...left,
+      ...right,
+      commits: [...left.commits, ...right.commits.filter((commit) => !seen.has(commit.oid))],
+      refs: this.#mergeRefs(left.refs, right.refs)
+    };
   }
 
   #mergeRefs(left: readonly GitGraphRef[], right: readonly GitGraphRef[]): GitGraphRef[] {
@@ -917,7 +953,7 @@ export class WebGitGraphElement extends HTMLElementBase {
       this.#renderWindow();
       if (
         this.#page.hasMore &&
-        !this.#loadingMore &&
+        !this.#loadMoreFailed &&
         scroller.scrollTop + scroller.clientHeight > scroller.scrollHeight - this.#rowHeight * 4
       ) {
         void this.#load(true);
@@ -1346,6 +1382,9 @@ export class WebGitGraphElement extends HTMLElementBase {
     // restarts its open animation, which is what made every re-render (a
     // scroll tick, a right-click) look like the panel flickering.
     const reusedDetails = this.#detailsElement;
+    // The rows are rebuilt, so keyboard focus has to be handed to the new ones.
+    const focused = this.#root.activeElement as HTMLElement | null;
+    const focusedOid = focused?.classList.contains("row") ? focused.dataset.oid : undefined;
     for (const child of [...windowElement.children]) {
       if (child !== reusedDetails) child.remove();
     }
@@ -1487,7 +1526,11 @@ export class WebGitGraphElement extends HTMLElementBase {
       button.className = "action load-more";
       button.type = "button";
       button.style.top = `${contentHeight}px`;
-      button.textContent = this.#loadingMore ? "Loading…" : "Load more commits";
+      button.textContent = this.#loadingMore
+        ? "Loading…"
+        : this.#loadMoreFailed
+          ? `Could not load more commits: ${this.#error ?? "unknown error"} — retry`
+          : "Load more commits";
       button.disabled = this.#loadingMore;
       button.addEventListener("click", () => {
         const event = new CustomEvent("gitgraph-load-more", {
@@ -1499,6 +1542,11 @@ export class WebGitGraphElement extends HTMLElementBase {
         if (this.dispatchEvent(event) && this.#provider) void this.#load(true);
       });
       windowElement.append(button);
+    }
+    if (focusedOid) {
+      const row = windowElement.querySelector<HTMLElement>(`.row[data-oid="${CSS.escape(focusedOid)}"]`);
+      // A row scrolled out of the window leaves the scroller in charge of keys.
+      (row ?? scroller).focus({ preventScroll: true });
     }
     this.#renderDetailsPanel();
   }
@@ -1560,14 +1608,14 @@ export class WebGitGraphElement extends HTMLElementBase {
   }
 
   #onKeyDown(event: KeyboardEvent): void {
-    const rows = [...this.#root.querySelectorAll<HTMLElement>(".row")];
     const active = this.#root.activeElement as HTMLElement | null;
-    const current = rows.indexOf(active!);
-    let target = current;
-    if (event.key === "ArrowDown") target = Math.min(rows.length - 1, Math.max(0, current + 1));
-    else if (event.key === "ArrowUp") target = Math.max(0, current - 1);
+    const current = active?.dataset.index === undefined ? undefined : Number(active.dataset.index);
+    const last = this.#page.commits.length - 1;
+    let target: number;
+    if (event.key === "ArrowDown") target = current === undefined ? this.#firstVisibleRow() : current + 1;
+    else if (event.key === "ArrowUp") target = current === undefined ? this.#firstVisibleRow() : current - 1;
     else if (event.key === "Home") target = 0;
-    else if (event.key === "End") target = rows.length - 1;
+    else if (event.key === "End") target = last;
     else if (event.key === "Enter" && active?.dataset.oid) {
       this.selectCommit(active.dataset.oid);
       return;
@@ -1576,7 +1624,28 @@ export class WebGitGraphElement extends HTMLElementBase {
       return;
     } else return;
     event.preventDefault();
-    rows[target]?.focus();
+    this.#focusRow(Math.min(last, Math.max(0, target)));
+  }
+
+  #firstVisibleRow(): number {
+    const scrollTop = this.#root.querySelector<HTMLElement>(".scroller")?.scrollTop ?? 0;
+    const rows = [...this.#root.querySelectorAll<HTMLElement>(".row")];
+    return Number(rows.find((row) => row.offsetTop >= scrollTop)?.dataset.index ?? 0);
+  }
+
+  /** Focuses a row by its position in the history, rendered or not. */
+  #focusRow(index: number): void {
+    const scroller = this.#root.querySelector<HTMLElement>(".scroller");
+    if (!scroller) return;
+    const top = this.#rowTop(index, this.#selectedIndex());
+    if (top < scroller.scrollTop) scroller.scrollTop = top;
+    else if (top + this.#rowHeight > scroller.scrollTop + scroller.clientHeight) {
+      scroller.scrollTop = top + this.#rowHeight - scroller.clientHeight;
+    }
+    this.#renderWindow();
+    this.#root
+      .querySelector<HTMLElement>(`.row[data-index="${index}"]`)
+      ?.focus({ preventScroll: true });
   }
 
   async #loadDetails(commit: GitGraphCommit): Promise<void> {
@@ -1607,34 +1676,37 @@ export class WebGitGraphElement extends HTMLElementBase {
         revisionFor(commit)
       );
       if (this.#selectedOid !== commit.oid) return;
-      this.#details = details;
+      this.#detailsError = undefined;
+      // An unchanged answer keeps the object, and with it the built panel.
+      if (JSON.stringify(details) !== JSON.stringify(this.#details)) this.#details = details;
     } catch (error) {
       if (this.#selectedOid !== commit.oid) return;
       this.#emitError(error);
+      if (!reread) this.#detailsError = this.#error;
     }
     this.#detailsPending = false;
     this.#renderDetailsPanel();
   }
 
-  #renderDetailsPanel(waiting = false): void {
-    const pending = waiting || this.#detailsPending;
+  #renderDetailsPanel(): void {
+    const pending = this.#detailsPending;
     const details = this.#root.querySelector<HTMLElement>(".inline-details");
     if (!details || !this.#selectedOid) return;
     // Scrolling re-renders the window on every tick; rebuilding identical panel
     // contents there would reset the summary's own scroll position and the
     // file tree under the pointer.
-    const signature = JSON.stringify([
+    const signature = [
       this.#selectedOid,
       this.#compareOid,
       pending,
-      this.#details?.commit.oid,
-      this.#details?.changes.length,
-      Boolean(this.#comparison),
-      this.#fileDiff?.path,
-      this.#fileDiff?.patch?.length,
-      [...this.#collapsedDirs].sort()
-    ]);
-    if (signature === this.#detailsSignature && details.firstChild) return;
+      this.#detailsError,
+      this.#details,
+      this.#comparison,
+      this.#fileDiff,
+      [...this.#collapsedDirs].sort().join("\n")
+    ];
+    const built = this.#detailsSignature;
+    if (details.firstChild && built && signature.every((value, index) => value === built[index])) return;
     this.#detailsSignature = signature;
     details.innerHTML = `
       <button class="details-close" type="button" aria-label="Close details">×</button>
@@ -1644,7 +1716,11 @@ export class WebGitGraphElement extends HTMLElementBase {
     const summary = details.querySelector<HTMLElement>(".details-summary")!;
     const files = details.querySelector<HTMLElement>(".details-files")!;
     if (this.#compareOid) {
-      if (pending || !this.#comparison) {
+      if (!this.#comparison && this.#detailsError) {
+        files.append(this.#panelNote(this.#detailsError));
+        return;
+      }
+      if (!this.#comparison) {
         summary.innerHTML = `<p class="pending-label">Calculating tree difference…</p>`;
         summary.append(pendingBars(PENDING_FILE_WIDTHS.slice(0, 3)));
         files.append(pendingBars(PENDING_FILE_WIDTHS));
@@ -1715,6 +1791,10 @@ export class WebGitGraphElement extends HTMLElementBase {
       files.append(pendingBars(PENDING_FILE_WIDTHS));
       return;
     }
+    if (this.#detailsError) {
+      files.append(this.#panelNote(this.#detailsError));
+      return;
+    }
     const changes = this.#details?.changes ?? [];
     // A commit's file diffs run from its first parent; the working-tree
     // pseudo commit lists HEAD there, so the same shape covers both. Root
@@ -1727,12 +1807,22 @@ export class WebGitGraphElement extends HTMLElementBase {
     if (this.#fileDiff) {
       summary.append(this.#patchElement());
     } else if (diff && changes.length > 0) {
-      const hint = document.createElement("p");
-      hint.className = "no-changes";
-      hint.textContent = "Select a file to view its diff.";
-      summary.append(hint);
+      summary.append(this.#panelNote("Select a file to view its diff."));
     }
     this.#renderFileTree(files, changes, diff);
+  }
+
+  #panelNote(text: string): HTMLElement {
+    const note = document.createElement("p");
+    note.className = "no-changes";
+    note.textContent = text;
+    return note;
+  }
+
+  /** Drops the shown patch together with any request still reading one. */
+  #clearFileDiff(): void {
+    this.#diffAbort?.abort();
+    this.#fileDiff = undefined;
   }
 
   #patchElement(): HTMLElement {
@@ -1754,13 +1844,11 @@ export class WebGitGraphElement extends HTMLElementBase {
     stats.className = "stats";
     stats.textContent = `${comparison.changes.length} files · +${comparison.additions} −${comparison.deletions}${comparison.truncated ? " · truncated" : ""}`;
     summary.append(stats);
+    if (comparison.note) summary.append(this.#panelNote(comparison.note));
     if (this.#fileDiff) {
       summary.append(this.#patchElement());
     } else if (comparison.changes.length > 0) {
-      const hint = document.createElement("p");
-      hint.className = "no-changes";
-      hint.textContent = "Select a file to view its diff.";
-      summary.append(hint);
+      summary.append(this.#panelNote("Select a file to view its diff."));
     }
     this.#renderFileTree(files, comparison.changes, {
       base: comparison.base,
@@ -1855,6 +1943,10 @@ export class WebGitGraphElement extends HTMLElementBase {
           })
         );
         if (!proceed || !diff || !this.#provider?.getFileDiff) return;
+        // Only the file clicked last may fill the panel.
+        this.#diffAbort?.abort();
+        const abort = new AbortController();
+        this.#diffAbort = abort;
         if (change.unavailableReason) {
           // The provider already announced there is no readable patch (e.g.
           // untracked working-tree files); skip the round trip.
@@ -1868,14 +1960,18 @@ export class WebGitGraphElement extends HTMLElementBase {
           return;
         }
         try {
-          this.#fileDiff = await this.#provider.getFileDiff(
+          const fileDiff = await this.#provider.getFileDiff(
             this.#page.repositoryId,
             diff.base,
             diff.head,
             change.path,
-            3
+            3,
+            abort.signal
           );
+          if (abort.signal.aborted) return;
+          this.#fileDiff = fileDiff;
         } catch (error) {
+          if (abort.signal.aborted) return;
           this.#emitError(error);
         }
         this.#renderDetailsPanel();
@@ -1901,8 +1997,9 @@ export class WebGitGraphElement extends HTMLElementBase {
     this.#compareOid = undefined;
     this.#details = undefined;
     this.#detailsPending = false;
+    this.#detailsError = undefined;
     this.#comparison = undefined;
-    this.#fileDiff = undefined;
+    this.#clearFileDiff();
     this.#collapsedDirs.clear();
     this.#detailsSignature = undefined;
     this.#renderWindow();
@@ -1934,51 +2031,121 @@ export class WebGitGraphElement extends HTMLElementBase {
     if (target !== scroller.scrollTop) scroller.scrollTo({ top: target, behavior: "smooth" });
   }
 
-  async #load(append: boolean, preserveView = false): Promise<void> {
-    if (!this.#provider || (append && !this.#page.hasMore)) return;
+  /**
+   * `extra` asks a view-preserving reload for that many commits beyond the ones
+   * already loaded.
+   */
+  async #load(append: boolean, preserveView = false, extra = 0): Promise<void> {
+    if (!this.#provider) return;
+    // The next page belongs to the history on screen. While that history is
+    // being replaced its cursor is about to become stale, so appending must
+    // neither start nor cancel the request that replaces it.
+    if (append && (!this.#page.hasMore || this.#abort)) return;
     this.#abort?.abort();
     const abort = new AbortController();
     this.#abort = abort;
-    const view = preserveView
-      ? {
-          scrollTop: this.#root.querySelector<HTMLElement>(".scroller")?.scrollTop ?? 0,
-          selectedOid: this.#selectedOid,
-          details: this.#details
-        }
-      : undefined;
     // A preserving reload keeps the current rows on screen while it runs, so
     // the graph does not blank out and reappear.
     this.#loading = !append && !preserveView;
     this.#loadingMore = append;
+    this.#loadMoreFailed = false;
     this.#error = undefined;
     // Hosts read aria-busy to know when the first history has landed — the
     // VS Code webview keeps its own boot animation up until it clears.
     this.setAttribute("aria-busy", "true");
     this.#renderWindow();
     try {
-      const page = await this.#provider.getHistory({
-        repositoryId: this.#page.repositoryId,
-        refs: this.#selectedRefs.length ? this.#selectedRefs : undefined,
-        cursor: append ? this.#page.cursor : undefined,
-        limit: 200,
-        includeWorkingTree: true,
-        signal: abort.signal
-      });
+      const page = preserveView
+        ? await this.#readLoadedHistory(this.#provider, abort.signal, extra)
+        : await this.#readPage(this.#provider, abort.signal, append ? this.#page.cursor : undefined);
+      // Providers may ignore the signal, so a superseded answer can still land.
+      if (this.#abort !== abort) return;
       if (append) this.appendPage(page);
       else {
+        // Captured now, not before the wait: the reader may have moved on since.
+        const view = preserveView
+          ? {
+              scrollTop: this.#root.querySelector<HTMLElement>(".scroller")?.scrollTop ?? 0,
+              selectedOid: this.#selectedOid,
+              details: this.#details,
+              compareOid: this.#compareOid,
+              comparison: this.#comparison,
+              detailsError: this.#detailsError
+            }
+          : undefined;
         this.setData(page);
         if (view) this.#restoreView(view);
       }
     } catch (error) {
-      if (abort.signal.aborted) return;
+      if (this.#abort !== abort) return;
+      if (append && (error as { code?: unknown } | undefined)?.code === "snapshot_expired") {
+        // The cursor is dead for good; re-reading the history gets a new one.
+        void this.#load(false, true, PAGE_SIZE);
+        return;
+      }
+      this.#loadMoreFailed = append;
       this.#emitError(error);
     } finally {
-      this.#loading = false;
-      this.#loadingMore = false;
-      // A load that has been superseded must not report the newer one as done.
-      if (this.#abort === abort) this.setAttribute("aria-busy", "false");
-      this.#renderWindow();
+      // A load that has been superseded must not end the newer one's wait.
+      if (this.#abort === abort) {
+        this.#abort = undefined;
+        this.#loading = false;
+        this.#loadingMore = false;
+        this.setAttribute("aria-busy", "false");
+        this.#renderWindow();
+      }
     }
+  }
+
+  #readPage(provider: GitGraphProvider, signal: AbortSignal, cursor?: string): Promise<GitGraphPage> {
+    return provider.getHistory({
+      repositoryId: this.#page.repositoryId,
+      refs: this.#selectedRefs.length ? this.#selectedRefs : undefined,
+      cursor,
+      limit: PAGE_SIZE,
+      includeWorkingTree: true,
+      signal
+    });
+  }
+
+  /** Re-reads as much history as is loaded, so a refresh never shortens it. */
+  async #readLoadedHistory(
+    provider: GitGraphProvider,
+    signal: AbortSignal,
+    extra: number
+  ): Promise<GitGraphPage> {
+    const wanted = this.#page.commits.length + extra;
+    let page = await this.#readPage(provider, signal);
+    if (extra === 0 && page.commits.length < wanted) {
+      const unchanged = this.#withLoadedTail(page);
+      if (unchanged) return unchanged;
+    }
+    while (page.hasMore && page.cursor && page.commits.length < wanted && !signal.aborted) {
+      page = this.#joinPages(page, await this.#readPage(provider, signal, page.cursor));
+    }
+    return page;
+  }
+
+  /**
+   * Hosts refresh on every `.git` write, and most of those move no ref. When the
+   * refs and the first page are what they were, so is everything below them, and
+   * the pages already loaded are kept instead of being read again.
+   */
+  #withLoadedTail(page: GitGraphPage): GitGraphPage | undefined {
+    const oids = ({ commits }: GitGraphPage) =>
+      commits.filter((commit) => commit.kind !== "working-tree").map((commit) => commit.oid);
+    const refs = (value: GitGraphPage) =>
+      value.refs.map((ref) => `${ref.kind}:${ref.name}:${ref.target}`).join("\n");
+    const fresh = oids(page);
+    const loaded = oids(this.#page);
+    if (refs(page) !== refs(this.#page) || fresh.some((oid, index) => oid !== loaded[index])) return undefined;
+    const tail = this.#page.commits.slice(this.#page.commits.length - (loaded.length - fresh.length));
+    return {
+      ...page,
+      commits: [...page.commits, ...tail],
+      cursor: this.#page.cursor,
+      hasMore: this.#page.hasMore
+    };
   }
 
   /**
@@ -1990,16 +2157,22 @@ export class WebGitGraphElement extends HTMLElementBase {
     scrollTop: number;
     selectedOid?: string;
     details?: GitGraphCommitDetails;
+    compareOid?: string;
+    comparison?: GitGraphComparison;
+    detailsError?: string;
   }): void {
-    const commit = view.selectedOid
-      ? this.#page.commits.find((item) => item.oid === view.selectedOid)
-      : undefined;
+    const find = (oid?: string) => (oid ? this.#page.commits.find((item) => item.oid === oid) : undefined);
+    const commit = find(view.selectedOid);
     if (commit) {
       this.#selectedOid = commit.oid;
       // setData() cleared the panel; putting the previous answer back before the
       // re-read starts is what keeps a background refresh invisible.
       if (view.details?.commit.oid === commit.oid) this.#details = view.details;
-      void this.#loadDetails(commit);
+      if (find(view.compareOid)) {
+        this.#compareOid = view.compareOid;
+        this.#comparison = view.comparison;
+        this.#detailsError = view.detailsError;
+      } else void this.#loadDetails(commit);
     }
     this.#renderWindow();
     const scroller = this.#root.querySelector<HTMLElement>(".scroller");

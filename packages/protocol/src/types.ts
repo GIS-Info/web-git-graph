@@ -72,6 +72,8 @@ export interface GitGraphComparison {
   additions: number;
   deletions: number;
   truncated?: boolean;
+  /** What the reader should know about this result, e.g. that it is one-sided. */
+  note?: string;
 }
 
 export interface GitGraphFileDiff {

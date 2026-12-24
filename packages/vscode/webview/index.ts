@@ -100,7 +100,12 @@ function rpc<Method extends GitGraphRpcMethod>(
 }
 
 class VsCodeGitGraphProvider implements GitGraphProvider {
-  constructor(readonly repositoryId: string) {}
+  /** The commit to reopen once, when the panel itself is being restored. */
+  #restoreOid?: string;
+
+  constructor(readonly repositoryId: string, restoreOid?: string) {
+    this.#restoreOid = restoreOid;
+  }
 
   getCapabilities(signal?: AbortSignal): Promise<GitGraphCapabilities> {
     return rpc("capabilities", {}, signal);
@@ -113,16 +118,14 @@ class VsCodeGitGraphProvider implements GitGraphProvider {
       { repositoryId: this.repositoryId, query },
       signal
     );
-    const savedState = vscode.getState();
-
-    if (
-      savedState?.repositoryId === this.repositoryId &&
-      savedState.selectedOid &&
-      page.commits.some((commit) => commit.oid === savedState.selectedOid)
-    ) {
+    const oid = this.#restoreOid;
+    // Later reads are refreshes and further pages: reopening the commit there
+    // would undo whatever the reader has closed or scrolled to since.
+    this.#restoreOid = undefined;
+    if (oid && page.commits.some((commit) => commit.oid === oid)) {
       window.setTimeout(() => {
-        graph.selectCommit(savedState.selectedOid!);
-        graph.focusCommit(savedState.selectedOid!);
+        graph.selectCommit(oid);
+        graph.focusCommit(oid);
       });
     }
 
@@ -218,7 +221,7 @@ async function applyConfig(): Promise<void> {
 
 function selectRepository(repositoryId: string, selectedOid?: string): void {
   repositorySelect.value = repositoryId;
-  graph.provider = new VsCodeGitGraphProvider(repositoryId);
+  graph.provider = new VsCodeGitGraphProvider(repositoryId, selectedOid);
   vscode.setState({ repositoryId, selectedOid });
 }
 
