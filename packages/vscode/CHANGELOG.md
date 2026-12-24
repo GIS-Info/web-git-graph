@@ -5,6 +5,48 @@ Each release lists Chinese first; the English notes are folded under "English".
 
 ## Unreleased
 
+- 修复提交对比：结果返回后会正常显示，不再停在 “Calculating tree difference…”；
+  后台刷新不会关掉对比，失败时会说明原因。
+- 后台刷新不再重新打开已关闭的提交，也不再丢掉已加载的后续页或把滚动位置拉回去。
+- 切换分支时滚动到底不会再取消切换；首次加载期间切换也不会闪现
+  “No commits match this view.”。
+- 加载下一页失败时会显示原因并等待手动重试；分页快照过期会自动恢复。
+- 附注标签会显示在对应的提交上；改名文件显示真实改动；路径里的 `[id]` 不再匹配到
+  其他文件；非 UTF-8 编码（如 GBK）的提交信息能正常显示。
+- 分支或标签极多的仓库不再因命令行过长而无法打开；读取历史不再改写 `.git/index`。
+- 连续点击文件时只显示最后点的那个；工作区文件列表会随刷新更新；方向键、Home、End
+  可以走完整个历史。
+- `ongitgraph…` 事件属性现在会真正触发。两个拼错的名字已更正为
+  `ongitgraphcommitselect` 和 `ongitgraphcommitopen`。
+- GitHub 数据源：附注标签显示在对应的提交上（最近 100 个版本），刷新会更新分支和标签，
+  先选新提交再选旧提交也能对比，两边已分叉时会注明结果只包含一侧。
+
+<details>
+<summary>English</summary>
+
+- Comparisons show their result instead of staying on "Calculating tree
+  difference…", survive a background refresh, and say why when they fail.
+- A background refresh no longer reopens a commit you closed, drops the pages
+  already loaded, or moves the scroll position.
+- Scrolling to the end no longer cancels a branch switch, and switching during
+  the first load no longer flashes "No commits match this view."
+- A failed next page says why and waits for a retry; an expired history snapshot
+  recovers on its own.
+- Annotated tags appear on their commit, renamed files show their real changes,
+  brackets in a path (`[id]`) no longer match other files, and commit messages
+  in other encodings such as GBK are decoded.
+- Repositories with very many refs no longer exceed the command-line limit, and
+  reading history no longer rewrites `.git/index`.
+- Only the file clicked last fills the diff, the working tree's file list follows
+  a refresh, and the arrow keys, Home and End travel the whole history.
+- The `ongitgraph…` handler properties now fire. Two misspelt names are corrected
+  to `ongitgraphcommitselect` and `ongitgraphcommitopen`.
+- GitHub provider: annotated tags appear on their commit (100 latest versions), a
+  refresh updates branches and tags, comparing works whichever commit is picked
+  first, and a comparison of diverged commits says it is one-sided.
+
+</details>
+
 ## 1.0.7
 
 - 展开某个提交时泳道不再中断：图会画在内嵌详情面板之上，且每条过渡曲线都锚定在

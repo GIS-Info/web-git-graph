@@ -44,6 +44,11 @@ interface GitHubRef {
   object: { sha: string; type: "commit" | "tag" };
 }
 
+interface GitHubTag {
+  name: string;
+  commit: { sha: string };
+}
+
 interface GitHubRepository {
   name: string;
   full_name: string;
@@ -51,6 +56,7 @@ interface GitHubRepository {
 }
 
 interface GitHubCompare {
+  status?: "ahead" | "behind" | "diverged" | "identical";
   files?: GitHubFile[];
   total_commits?: number;
 }
@@ -183,11 +189,16 @@ export class GitHubGitGraphProvider implements GitGraphProvider {
       request.refs?.[0] ?? request.ref ?? repository.default_branch
     );
     const limit = Math.min(100, Math.max(1, request.limit ?? this.#pageSize));
-    const commits = await this.#request<GitHubCommit[]>(
-      `/repos/${this.owner}/${this.repo}/commits?sha=${encodeURIComponent(parsed.ref)}&per_page=${limit}&page=${parsed.page}`,
-      request.signal
-    );
-    const refs = await this.#getRefs(request.signal);
+    // A first page is a fresh look at the repository, so its refs are read again
+    // too; further pages and commit details reuse them to save rate limit.
+    if (!request.cursor) this.#refs = undefined;
+    const [commits, refs] = await Promise.all([
+      this.#request<GitHubCommit[]>(
+        `/repos/${this.owner}/${this.repo}/commits?sha=${encodeURIComponent(parsed.ref)}&per_page=${limit}&page=${parsed.page}`,
+        request.signal
+      ),
+      this.#getRefs(request.signal)
+    ]);
     return {
       commits: commits.map(toCommit),
       refs,
@@ -226,6 +237,10 @@ export class GitHubGitGraphProvider implements GitGraphProvider {
     const baseOid = revisionOid(base);
     const headOid = revisionOid(head);
     const result = await this.#getComparison(baseOid, headOid, signal);
+    // GitHub lists what `head` adds since the merge base, which is nothing when
+    // `head` is the older commit. Reading it old → new gives the real changes;
+    // the returned base and head say which way round they are.
+    if (result.status === "behind") return this.compare(undefined, head, base, signal);
     const changes = (result.files ?? []).map(toChange);
     return {
       base,
@@ -233,7 +248,12 @@ export class GitHubGitGraphProvider implements GitGraphProvider {
       changes,
       additions: changes.reduce((sum, file) => sum + (file.additions ?? 0), 0),
       deletions: changes.reduce((sum, file) => sum + (file.deletions ?? 0), 0),
-      truncated: (result.files?.length ?? 0) >= 300
+      truncated: (result.files?.length ?? 0) >= 300,
+      ...(result.status === "diverged"
+        ? {
+            note: `These commits have diverged. GitHub only reports the changes on the ${headOid.slice(0, 8)} side since their common ancestor.`
+          }
+        : {})
     };
   }
 
@@ -281,6 +301,17 @@ export class GitHubGitGraphProvider implements GitGraphProvider {
       this.#request<GitHubRef[]>(`/repos/${this.owner}/${this.repo}/git/matching-refs/heads/`, signal),
       this.#request<GitHubRef[]>(`/repos/${this.owner}/${this.repo}/git/matching-refs/tags/`, signal)
     ]);
+    // An annotated tag points at a tag object; only this endpoint resolves it to
+    // a commit. One page (the 100 latest versions) keeps the cost to a single
+    // request, so older annotated tags stay without a commit to sit on.
+    const tagCommits = new Map<string, string>();
+    if (tags.some((ref) => ref.object.type === "tag")) {
+      const resolved = await this.#request<GitHubTag[]>(
+        `/repos/${this.owner}/${this.repo}/tags?per_page=100`,
+        signal
+      );
+      for (const tag of resolved) tagCommits.set(`refs/tags/${tag.name}`, tag.commit.sha);
+    }
     const refs: GitGraphRef[] = [
       ...heads.map((ref) => ({
         name: ref.ref,
@@ -290,7 +321,7 @@ export class GitHubGitGraphProvider implements GitGraphProvider {
       })),
       ...tags.map((ref) => ({
         name: ref.ref,
-        target: ref.object.sha,
+        target: tagCommits.get(ref.ref) ?? ref.object.sha,
         kind: "tag" as const,
         url: `https://github.com/${this.owner}/${this.repo}/releases/tag/${encodeURIComponent(ref.ref.replace("refs/tags/", ""))}`
       }))

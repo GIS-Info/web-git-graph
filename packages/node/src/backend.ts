@@ -20,6 +20,12 @@ import type {
 
 const execFileAsync = promisify(execFile);
 const WORKTREE_OID = "__WORKTREE__";
+/**
+ * Applied to every command: `git status` must not rewrite the index of a
+ * repository this backend only reads, and a path such as `app/[id]/page.tsx`
+ * is a file name, never a glob.
+ */
+const GIT_GLOBAL_ARGS = ["--no-optional-locks", "--literal-pathspecs"];
 
 export interface GitGraphBackend {
   getCapabilities(): Promise<GitGraphCapabilities>;
@@ -215,6 +221,20 @@ function parseIdentity(value: string | undefined): {
   };
 }
 
+/** Commits that are not UTF-8 name their charset in an `encoding` header. */
+function decodeCommit(body: Buffer): string {
+  const header = body.subarray(0, body.indexOf("\n\n")).toString("latin1");
+  const encoding = /^encoding (.+)$/m.exec(header)?.[1];
+  if (encoding) {
+    try {
+      return new TextDecoder(encoding).decode(body);
+    } catch {
+      // A charset this runtime does not know: fall through to UTF-8.
+    }
+  }
+  return body.toString("utf8");
+}
+
 function parseRawCommit(oid: string, body: string): RawCommit {
   const separator = body.indexOf("\n\n");
   const header = separator >= 0 ? body.slice(0, separator) : body;
@@ -375,7 +395,9 @@ export class LocalGitBackend implements GitGraphBackend {
       snapshot.tips.length === 0
         ? []
         : (
-            await this.#run(
+            // The tips go through stdin: a repository with thousands of refs
+            // would exceed the operating system's command-line limit.
+            await this.#spawnWithInput(
               repository.path,
               [
                 "rev-list",
@@ -383,11 +405,13 @@ export class LocalGitBackend implements GitGraphBackend {
                 "--parents",
                 `--max-count=${limit + 1}`,
                 `--skip=${offset}`,
-                ...snapshot.tips
+                "--stdin"
               ],
-              { signal }
+              `${snapshot.tips.join("\n")}\n`,
+              signal
             )
-          ).stdout
+          )
+            .toString("utf8")
             .trim()
             .split("\n")
             .filter(Boolean);
@@ -570,20 +594,36 @@ export class LocalGitBackend implements GitGraphBackend {
     }
     const args = await this.#diffRevisionArgs(repository, base, head, signal);
     const safeContext = Math.min(20, Math.max(0, Math.trunc(context)));
-    const result = await this.#run(
-      repository.path,
-      [
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-color",
-        `--unified=${safeContext}`,
-        ...args,
-        "--",
-        path
-      ],
-      { signal, maxBytes: this.#maxDiffBytes, allowTruncation: true }
-    );
+    const diff = (...paths: string[]) =>
+      this.#run(
+        repository.path,
+        [
+          "diff",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--no-color",
+          "-M",
+          `--unified=${safeContext}`,
+          ...args,
+          "--",
+          ...paths
+        ],
+        { signal, maxBytes: this.#maxDiffBytes, allowTruncation: true }
+      );
+    let result = await diff(path);
+    if (/^new file mode /m.test(result.stdout.slice(0, 4_096))) {
+      // Limited to its new path, a renamed file looks newly added. Git pairs
+      // the two sides only when both paths are given.
+      const renames = await this.#run(
+        repository.path,
+        ["diff", "--no-ext-diff", "--no-textconv", "--name-status", "-z", "-M", "--diff-filter=R", ...args],
+        { signal }
+      );
+      const previousPath = this.#parseNameStatus(renames.stdout).find(
+        (change) => change.path === path
+      )?.previousPath;
+      if (previousPath) result = await diff(previousPath, path);
+    }
     return {
       base,
       head,
@@ -680,13 +720,15 @@ export class LocalGitBackend implements GitGraphBackend {
   async #getRefs(repository: ResolvedRepository, signal?: AbortSignal): Promise<GitGraphRef[]> {
     const result = await this.#run(
       repository.path,
-      ["for-each-ref", "--format=%(refname)%09%(objectname)%09%(objecttype)", "refs/heads", "refs/remotes", "refs/tags"],
+      ["for-each-ref", "--format=%(refname)%09%(objectname)%09%(*objectname)", "refs/heads", "refs/remotes", "refs/tags"],
       { signal }
     );
     const refs: GitGraphRef[] = [];
     for (const line of result.stdout.split("\n")) {
       if (!line) continue;
-      const [name, target] = line.split("\t");
+      const [name, object, peeled] = line.split("\t");
+      // An annotated tag is an object of its own; the graph needs its commit.
+      const target = peeled || object;
       if (!name || !target) continue;
       refs.push({
         name,
@@ -898,7 +940,7 @@ export class LocalGitBackend implements GitGraphBackend {
           `Unexpected git cat-file response: ${header}`
         );
       }
-      const body = output.subarray(offset, offset + size).toString("utf8");
+      const body = decodeCommit(output.subarray(offset, offset + size));
       offset += size + 1;
       commits.set(oid, parseRawCommit(oid, body));
     }
@@ -914,9 +956,10 @@ export class LocalGitBackend implements GitGraphBackend {
     const release = await this.#semaphore.acquire();
     try {
       return await new Promise<Buffer>((resolveOutput, reject) => {
-        const child = spawn(this.#git, ["-C", path, ...args], {
+        const child = spawn(this.#git, ["-C", path, ...GIT_GLOBAL_ARGS, ...args], {
           shell: false,
-          stdio: ["pipe", "pipe", "pipe"]
+          stdio: ["pipe", "pipe", "pipe"],
+          windowsHide: true
         });
         const chunks: Buffer[] = [];
         const errors: Buffer[] = [];
@@ -961,6 +1004,9 @@ export class LocalGitBackend implements GitGraphBackend {
             resolveOutput(Buffer.concat(chunks));
           }
         });
+        // Git may exit (or be killed) before reading all of its input; the exit
+        // code reports that, so the resulting EPIPE must not go unhandled.
+        child.stdin.on("error", () => undefined);
         child.stdin.end(input);
       });
     } finally {
@@ -982,7 +1028,7 @@ export class LocalGitBackend implements GitGraphBackend {
     try {
       const maxBytes = options.maxBytes ?? this.#maxOutputBytes;
       try {
-        const result = await execFileAsync(this.#git, ["-C", path, ...args], {
+        const result = await execFileAsync(this.#git, ["-C", path, ...GIT_GLOBAL_ARGS, ...args], {
           encoding: "utf8",
           timeout: this.#timeoutMs,
           maxBuffer: maxBytes,
