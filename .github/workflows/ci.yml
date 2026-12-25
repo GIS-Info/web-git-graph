@@ -30,5 +30,8 @@ jobs:
       - run: pnpm test
       - run: pnpm build
       - run: pnpm pack:check
+      # A pull request is checked out as a detached commit without any local
+      # branch, and the e2e suite reads branches from this very repository.
+      - run: git branch --force ci-head
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:e2e
