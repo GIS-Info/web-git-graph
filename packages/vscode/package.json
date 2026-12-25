@@ -1,7 +1,7 @@
 {
   "name": "web-git-graph",
   "displayName": "Web Git Graph",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "只读 Git 历史图：确定性泳道、提交详情与版本差异。Read-only Git history graph with deterministic lanes, commit details and revision diffs.",
   "type": "module",
   "license": "MIT",

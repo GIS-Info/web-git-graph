@@ -5,6 +5,8 @@ Each release lists Chinese first; the English notes are folded under "English".
 
 ## Unreleased
 
+## 1.0.8
+
 - 修复提交对比：结果返回后会正常显示，不再停在 “Calculating tree difference…”；
   后台刷新不会关掉对比，失败时会说明原因。
 - 后台刷新不再重新打开已关闭的提交，也不再丢掉已加载的后续页或把滚动位置拉回去。
