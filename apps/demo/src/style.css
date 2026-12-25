@@ -595,6 +595,9 @@ web-git-graph {
   --vscode-list-inactiveSelectionBackground: var(--graph-selected);
   --vscode-editor-inactiveSelectionBackground: var(--graph-selected);
   --vscode-focusBorder: var(--green-bright);
+  --vscode-button-background: var(--green);
+  --vscode-button-foreground: var(--page);
+  --vscode-textLink-foreground: var(--green);
   --vscode-editorWarning-foreground: var(--amber);
   --wgg-graph-width: 88px;
   --wgg-font: "Archivo Variable", sans-serif;

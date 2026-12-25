@@ -40,7 +40,7 @@ test("renders the graph and opens commit details", async ({ page }) => {
   await expect(details).toBeVisible();
   const oid = (await firstRow.locator(".oid").textContent())?.trim() ?? "";
   await expect(details.locator(".meta")).toContainText(oid);
-  await expect(details.locator(".commit-body")).not.toHaveText("");
+  await expect(details.locator(".details-heading")).not.toHaveText("");
   await expect(details.locator(".details-files")).toContainText("No file changes");
   await settled(page);
 
@@ -122,24 +122,27 @@ test("renders compact slashed dates and honours the column and date settings", a
 test("emphasises the checked-out branch with a solid chip", async ({ page }) => {
   await loadMultiLaneFixture(page);
   const graph = page.locator("web-git-graph");
-  const alpha = async (selector: string): Promise<number> => {
-    const colour = await graph.locator(selector).first().evaluate(
-      (element) => getComputedStyle(element).backgroundColor
-    );
-    const channels = colour.match(/[\d.]+/g) ?? [];
-    return channels.length >= 4 ? Number(channels[3]) : 1;
-  };
-  // The current branch is filled; every other branch is a translucent tint
-  // inside a lane-coloured border.
-  expect(await alpha(".ref.current")).toBe(1);
-  expect(await alpha(".ref.head:not(.current)")).toBeLessThan(1);
+  const paint = (selector: string) =>
+    graph.locator(selector).first().evaluate((element) => {
+      const style = getComputedStyle(element);
+      const canvas = getComputedStyle(element.getRootNode() instanceof ShadowRoot
+        ? (element.getRootNode() as ShadowRoot).host
+        : element).backgroundColor;
+      return { filled: style.backgroundColor !== canvas, border: style.borderTopColor, ink: style.color };
+    });
+  // The current branch is filled; every other branch is only outlined, in the
+  // colour of its lane.
+  expect((await paint(".ref.current")).filled).toBe(true);
+  const branch = await paint(".ref.head:not(.current)");
+  expect(branch.filled).toBe(false);
 
-  // Remote branches recede by colour: a grey outline with no fill at all.
+  // Remote branches and tags recede by colour: a neutral outline.
+  expect((await paint(".ref.tag")).border).not.toBe(branch.border);
   await gotoDemo(page, BACKEND_DEMO);
   await expect(graph.locator(".repository-name")).toHaveText("web-git-graph");
   const remote = graph.locator(".ref.remote").first();
   await expect(remote).toBeVisible();
-  expect(await alpha(".ref.remote")).toBe(0);
+  expect((await paint(".ref.remote")).filled).toBe(false);
   expect(
     await remote.evaluate((element) => getComputedStyle(element).borderTopStyle)
   ).toBe("solid");
@@ -171,7 +174,7 @@ test("opens a commit context menu without disturbing the selection", async ({ pa
   await expect(graph.locator(".inline-details")).toHaveCount(0);
 
   const oid = (await row.locator(".oid").textContent())?.trim();
-  await menu.getByText("Copy Commit Hash").click();
+  await menu.getByText("Copy commit hash").click();
   await expect(menu).toHaveCount(0);
   const clipboard = await page.evaluate(() => navigator.clipboard.readText());
   expect(clipboard.startsWith(oid!)).toBe(true);
@@ -307,14 +310,14 @@ test("filters history by several branches at once", async ({ page }) => {
   await graph.locator(".ref-select").click();
   const menu = graph.locator(".menu[data-menu='refs']");
   await expect(menu).toBeVisible();
-  await expect(menu.locator(".menu-item").first()).toContainText("Show All");
-  await expect(menu.locator(".menu-group", { hasText: "Local Branches" })).toBeVisible();
+  await expect(menu.locator(".menu-item").first()).toContainText("All branches");
+  await expect(menu.locator(".menu-group", { hasText: "Local branches" })).toBeVisible();
 
   const branch = menu.locator(".menu-item").nth(1);
   const branchName = (await branch.locator(".menu-label").textContent())!.trim();
   await branch.click();
   await expect(graph.locator(".ref-select-label")).toHaveText(branchName);
-  await expect(branch.locator(".menu-check")).toHaveText("✓");
+  await expect(branch).toHaveAttribute("aria-checked", "true");
   await expect.poll(() => walkedRefs.at(-1)).toEqual([`refs/heads/${branchName}`]);
 
   // The menu stays open so a second ref can be ticked in the same pass.

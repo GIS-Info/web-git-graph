@@ -1,4 +1,4 @@
-import { layoutGitGraph, type GitGraphLayout } from "./layout";
+import { layoutGitGraph, type GitGraphLayout, type GitGraphNode } from "./layout";
 import type { WebGitGraphElementEventMap } from "./events";
 import type {
   GitGraphChange,
@@ -27,12 +27,8 @@ const EVENT_NAMES: ReadonlyArray<keyof WebGitGraphElementEventMap> = [
   "gitgraph-refresh",
   "gitgraph-context-menu"
 ];
-const PALETTE = ["#e3008c", "#007acc", "#00c853", "#ff8c00", "#b180d7", "#00b7c3", "#dcdcaa"];
-/**
- * Kinds whose chip takes the lane colour. Tags and stashes carry their own, and
- * remote branches are deliberately grey.
- */
-const LANE_COLOURED_REFS = new Set(["current", "head"]);
+/** The colours themselves are `--wgg-lane-*`, so each theme brings its own. */
+const LANE_COLOURS = 7;
 /**
  * Ctrl-click is the system context-menu gesture on Apple platforms, so it must
  * not double as the comparison modifier there.
@@ -45,6 +41,34 @@ const IS_APPLE =
  */
 const PENDING_ROW_WIDTHS = [78, 54, 88, 41, 69, 82, 47, 61];
 const PENDING_FILE_WIDTHS = [64, 88, 45, 73, 52];
+/** Squares in a file's change bar. */
+const CHANGE_BAR = 5;
+
+/** 16 px stroke drawings; see `.icon` for how they are painted. */
+const ICONS = {
+  branch: '<circle cx="4.5" cy="3.5" r="1.75"/><circle cx="4.5" cy="12.5" r="1.75"/><circle cx="11.5" cy="5.5" r="1.75"/><path d="M4.5 5.25v5.5M11.5 7.25c0 2.5-3 2.5-5 3.2"/>',
+  tag: '<path d="M2.5 7.6V3.2c0-.4.3-.7.7-.7h4.4l5.7 5.7c.4.4.4 1 0 1.4l-3.7 3.7c-.4.4-1 .4-1.4 0L2.5 7.6z"/><circle cx="5.4" cy="5.4" r=".7"/>',
+  remote: '<path d="M4.6 12.5a2.9 2.9 0 0 1-.3-5.8 3.9 3.9 0 0 1 7.5-.6 3.2 3.2 0 0 1-.3 6.4H4.6z"/>',
+  stash: '<path d="M2.5 9.5h3l1 1.5h3l1-1.5h3v3.5h-11zM4 7h8M5 4.5h6"/>',
+  search: '<circle cx="7" cy="7" r="4"/><path d="M10 10l3.5 3.5"/>',
+  up: '<path d="M4 10l4-4 4 4"/>',
+  down: '<path d="M4 6l4 4 4-4"/>',
+  refresh: '<path d="M13 8a5 5 0 1 1-1.5-3.6L13 6M13 2.8V6H9.8"/>',
+  theme: '<circle cx="8" cy="8" r="5.2"/><path d="M8 2.8a5.2 5.2 0 0 1 0 10.4z" fill="currentColor"/>',
+  close: '<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>',
+  copy: '<rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.4"/><path d="M10.5 3.2H4.6c-.8 0-1.4.6-1.4 1.4v5.9"/>',
+  compare: '<path d="M5 3v7.5M2.8 8.4L5 10.6l2.2-2.2M11 13V5.5M8.8 7.6L11 5.4l2.2 2.2"/>',
+  external: '<path d="M6.5 3.5h-3v9h9v-3M9.5 3h3.5v3.5M13 3L7.5 8.5"/>',
+  check: '<path d="M3.8 8.4l2.8 2.8 5.6-6"/>'
+};
+type IconName = keyof typeof ICONS;
+const REF_ICONS: Record<GitGraphRef["kind"], IconName> = {
+  current: "branch",
+  head: "branch",
+  remote: "remote",
+  tag: "tag",
+  stash: "stash"
+};
 
 const STYLES = `
 :host {
@@ -53,19 +77,33 @@ const STYLES = `
   --wgg-bg: var(--vscode-editor-background, #1e1e1e);
   --wgg-panel: var(--vscode-sideBar-background, var(--vscode-editorWidget-background, var(--vscode-editor-background, #252526)));
   --wgg-panel-raised: var(--vscode-editorWidget-background, var(--vscode-sideBar-background, #2d2d30));
-  --wgg-ink: var(--vscode-foreground, var(--vscode-editor-foreground, #d4d4d4));
-  --wgg-muted: var(--vscode-descriptionForeground, #a9a9a9);
-  --wgg-faint: var(--vscode-disabledForeground, #777);
-  --wgg-line: var(--vscode-panel-border, var(--vscode-widget-border, #3c3c3c));
-  --wgg-hover: var(--vscode-list-hoverBackground, #2a2d2e);
-  --wgg-selected: var(--vscode-list-inactiveSelectionBackground, var(--vscode-editor-inactiveSelectionBackground, #37373d));
-  --wgg-accent: var(--vscode-focusBorder, #3794ff);
-  --wgg-warning: var(--vscode-editorWarning-foreground, #cca700);
+  --wgg-ink: var(--vscode-foreground, var(--vscode-editor-foreground, #ececec));
+  --wgg-muted: var(--vscode-descriptionForeground, #ababab);
+  --wgg-faint: var(--vscode-disabledForeground, #929292);
+  --wgg-line: var(--vscode-panel-border, var(--vscode-widget-border, #3a3a3c));
+  --wgg-hover: var(--vscode-list-hoverBackground, #272728);
+  --wgg-selected: var(--vscode-list-inactiveSelectionBackground, var(--vscode-editor-inactiveSelectionBackground, #2f3338));
+  --wgg-accent: var(--vscode-focusBorder, #4fa3ff);
+  --wgg-warning: var(--vscode-editorWarning-foreground, #e0b04a);
+  --wgg-added: var(--vscode-gitDecoration-addedResourceForeground, #86c98f);
+  --wgg-deleted: var(--vscode-gitDecoration-deletedResourceForeground, #f08a8a);
+  --wgg-link: var(--vscode-textLink-foreground, var(--wgg-accent));
+  --wgg-button: var(--vscode-button-background, var(--wgg-accent));
+  --wgg-on-button: var(--vscode-button-foreground, #16181b);
+  --wgg-match: color-mix(in srgb, var(--wgg-warning) 13%, transparent);
+  --wgg-match-current: color-mix(in srgb, var(--wgg-warning) 26%, transparent);
+  /* Derived rather than named by a host token, so they follow any theme. */
+  --wgg-subtle: color-mix(in srgb, var(--wgg-muted) 94%, var(--wgg-bg));
+  --wgg-details: color-mix(in srgb, var(--wgg-ink) 3%, var(--wgg-bg));
+  --wgg-row-line: color-mix(in srgb, var(--wgg-ink) 7%, transparent);
+  --wgg-lane-0: #4fa3ff; --wgg-lane-1: #ff8a3d; --wgg-lane-2: #3fc27a; --wgg-lane-3: #b98cff;
+  --wgg-lane-4: #ff6f9c; --wgg-lane-5: #2cc3cf; --wgg-lane-6: #e8bd3f;
+  --wgg-on-lane: #16181b;
   --wgg-row-height: 24px;
   --wgg-graph-width: 72px;
   --wgg-date-width: 142px;
   --wgg-author-width: 150px;
-  --wgg-commit-width: 82px;
+  --wgg-commit-width: 92px;
   display: block;
   min-height: 420px;
   color: var(--wgg-ink);
@@ -81,14 +119,22 @@ const STYLES = `
   --wgg-bg: var(--vscode-editor-background, #ffffff);
   --wgg-panel: var(--vscode-sideBar-background, var(--vscode-editorWidget-background, var(--vscode-editor-background, #f3f3f3)));
   --wgg-panel-raised: var(--vscode-editorWidget-background, var(--vscode-sideBar-background, #f8f8f8));
-  --wgg-ink: var(--vscode-foreground, var(--vscode-editor-foreground, #333333));
-  --wgg-muted: var(--vscode-descriptionForeground, #616161);
-  --wgg-faint: var(--vscode-disabledForeground, #8e8e8e);
-  --wgg-line: var(--vscode-panel-border, var(--vscode-widget-border, #d4d4d4));
-  --wgg-hover: var(--vscode-list-hoverBackground, #f0f0f0);
-  --wgg-selected: var(--vscode-list-inactiveSelectionBackground, var(--vscode-editor-inactiveSelectionBackground, #e4e6f1));
-  --wgg-accent: var(--vscode-focusBorder, #3794ff);
-  --wgg-warning: var(--vscode-editorWarning-foreground, #cca700);
+  --wgg-ink: var(--vscode-foreground, var(--vscode-editor-foreground, #1a1a1a));
+  --wgg-muted: var(--vscode-descriptionForeground, #575757);
+  --wgg-faint: var(--vscode-disabledForeground, #6a6a6a);
+  --wgg-line: var(--vscode-panel-border, var(--vscode-widget-border, #d9d9d9));
+  --wgg-hover: var(--vscode-list-hoverBackground, #f3f5f7);
+  --wgg-selected: var(--vscode-list-inactiveSelectionBackground, var(--vscode-editor-inactiveSelectionBackground, #e6edf6));
+  --wgg-accent: var(--vscode-focusBorder, #0a63c9);
+  --wgg-warning: var(--vscode-editorWarning-foreground, #8a5a00);
+  --wgg-added: var(--vscode-gitDecoration-addedResourceForeground, #1f7a36);
+  --wgg-deleted: var(--vscode-gitDecoration-deletedResourceForeground, #b3302f);
+  --wgg-on-button: var(--vscode-button-foreground, #ffffff);
+  --wgg-match: #fff6d9;
+  --wgg-match-current: #ffe49c;
+  --wgg-lane-0: #0a63c9; --wgg-lane-1: #b84a00; --wgg-lane-2: #0f7a40; --wgg-lane-3: #7038d0;
+  --wgg-lane-4: #c01f5c; --wgg-lane-5: #00717c; --wgg-lane-6: #7d5f00;
+  --wgg-on-lane: #ffffff;
   color-scheme: light;
 }
 :host([hosted]) .theme-toggle { display: none; }
@@ -96,53 +142,61 @@ const STYLES = `
 * { box-sizing: border-box; }
 button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
+.icon {
+  flex: none; display: block; width: 14px; height: 14px; fill: none; stroke: currentColor;
+  stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round;
+}
 .shell { position: relative; min-height: inherit; height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr); }
 .toolbar {
   min-height: 42px;
   display: flex;
-  gap: 16px;
+  gap: 12px;
   align-items: center;
-  padding: 6px 10px;
+  padding: 6px 8px 6px 10px;
   background: var(--wgg-panel);
   border-bottom: 1px solid var(--wgg-line);
   font-size: 12px;
 }
-.branch-control, .remote-control { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
-.branch-control strong, .remote-control { font-weight: 600; }
-.remote-control input { margin: 0; accent-color: var(--wgg-accent); }
+.branch-control, .remote-control { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.remote-control { color: var(--wgg-muted); }
+.remote-control input { width: 14px; height: 14px; margin: 0; accent-color: var(--wgg-accent); }
 .ref-select {
   height: 28px; max-width: min(250px, 40cqw); display: flex; align-items: center; gap: 6px;
-  border: 1px solid var(--wgg-line); background: var(--wgg-bg); border-radius: 2px; padding: 3px 7px;
+  border: 1px solid var(--wgg-line); background: var(--wgg-bg); border-radius: 5px; padding: 0 8px;
+  font-weight: 500;
 }
+.ref-select .icon { color: var(--wgg-muted); }
 .ref-select:hover { background: var(--wgg-hover); }
 .ref-select-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.caret { flex: none; color: var(--wgg-muted); font-size: 9px; }
+.caret .icon { width: 12px; height: 12px; stroke-width: 1.5; }
 .repository-name {
   min-width: 0; flex: 1; color: var(--wgg-muted); overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; text-align: center;
+  white-space: nowrap; text-align: center; font-weight: 600;
 }
-.search {
-  width: min(240px, 40cqw); height: 28px; border: 1px solid var(--wgg-line); background: var(--wgg-bg);
-  border-radius: 2px; padding: 4px 7px; outline: none; font-size: 12px;
+.find {
+  width: min(268px, 40cqw); height: 28px; display: flex; align-items: center; gap: 6px; padding: 0 2px 0 8px;
+  border: 1px solid var(--wgg-line); border-radius: 5px; background: var(--wgg-bg); color: var(--wgg-muted);
 }
-.search:focus, select:focus, button:focus-visible { outline: 1px solid var(--wgg-accent); outline-offset: -1px; }
-.tools { display: flex; align-items: center; gap: 4px; margin-left: auto; }
-.find { display: flex; align-items: center; gap: 2px; }
-.search-count {
-  min-width: 44px; padding: 0 3px; text-align: center; color: var(--wgg-muted);
-  font-variant-numeric: tabular-nums; white-space: nowrap;
+.find:focus-within { border-color: var(--wgg-accent); box-shadow: 0 0 0 1px var(--wgg-accent); }
+.search { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; background: transparent; color: var(--wgg-ink); font-size: 12px; }
+.search::placeholder { color: var(--wgg-subtle); opacity: 1; }
+button:focus-visible { outline: 1px solid var(--wgg-accent); outline-offset: -1px; }
+.tools { display: flex; align-items: center; gap: 2px; margin-left: auto; }
+.find-nav { display: flex; gap: 2px; }
+.find-nav .icon-button { width: 24px; height: 24px; }
+.search-count { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.icon-button {
+  width: 26px; height: 26px; display: grid; place-items: center; padding: 0;
+  border: 0; border-radius: 5px; background: transparent; color: var(--wgg-muted);
 }
-.icon-button:disabled { color: var(--wgg-faint); background: transparent; cursor: default; }
-select, .icon-button {
-  height: 28px; border: 1px solid var(--wgg-line); background: var(--wgg-bg);
-  border-radius: 2px; padding: 3px 7px;
-}
-.icon-button { min-width: 28px; color: var(--wgg-muted); background: transparent; border-color: transparent; }
-.icon-button:hover { color: var(--wgg-ink); background: var(--wgg-hover); }
+.icon-button .icon { width: 15px; height: 15px; }
+.find + .icon-button { margin-left: 10px; }
+.icon-button:hover:not(:disabled) { color: var(--wgg-ink); background: var(--wgg-hover); }
+.icon-button:disabled { opacity: 0.5; cursor: default; }
 .body {
   min-height: 0; position: relative;
 }
-.history { min-width: 0; height: 100%; display: grid; grid-template-rows: 34px minmax(0, 1fr); }
+.history { min-width: 0; height: 100%; display: grid; grid-template-rows: 30px minmax(0, 1fr); }
 .header, .row {
   display: grid;
   /* Description may shrink to zero so the graph column keeps its reserved
@@ -153,70 +207,63 @@ select, .icon-button {
   align-items: center;
 }
 .header {
-  padding-right: 10px; background: var(--wgg-bg); color: var(--wgg-ink);
-  border-bottom: 1px solid var(--wgg-line); font-size: 12px; font-weight: 600;
+  padding-right: 10px; background: var(--wgg-bg); color: var(--wgg-muted);
+  border-bottom: 1px solid var(--wgg-line); font-size: 11px; font-weight: 600;
 }
-.header > span {
-  height: 100%; display: flex; align-items: center; justify-content: center;
-  padding: 0 8px; border-right: 1px solid var(--wgg-line);
-}
+/* Labels start where the cells below them do. */
+.header .col-graph { padding-left: 12px; }
+.header .col-description { padding-left: 4px; }
 .scroller { position: relative; overflow: auto; min-height: 0; outline: none; scrollbar-color: var(--wgg-faint) transparent; }
 .spacer { position: relative; min-width: max(100%, calc(var(--wgg-graph-width) + 280px + var(--wgg-date-width) + var(--wgg-author-width) + var(--wgg-commit-width))); }
 .window { position: absolute; inset: 0 0 auto 0; min-height: 100%; }
 .row {
   height: var(--wgg-row-height); padding-right: 10px;
-  border-bottom: 1px solid color-mix(in srgb, var(--wgg-line) 30%, transparent);
+  border-bottom: 1px solid var(--wgg-row-line);
   position: absolute; left: 0; right: 0; cursor: default; font-size: 12px;
 }
 .row:hover, .row.preview, .row.context-active { background: var(--wgg-hover); }
-.row.match { background: color-mix(in srgb, var(--wgg-warning) 16%, transparent); }
-.row.match-current { box-shadow: inset 0 0 0 1px var(--wgg-warning); }
 .row.selected { background: var(--wgg-selected); }
-.row.compare { box-shadow: inset 2px 0 var(--wgg-warning); }
-.row.merge .message { color: var(--wgg-muted); }
+.row.match { background: var(--wgg-match); }
+.row.match-current { background: var(--wgg-match-current); }
+.row.compare { background: color-mix(in srgb, var(--wgg-accent) 18%, transparent); }
+.row.merge .message, .row.stash .message, .message .prefix { color: var(--wgg-muted); }
 .row.working-tree .message { font-weight: 600; }
 .row:focus { outline: 1px solid var(--wgg-accent); outline-offset: -1px; }
 .graph-cell { height: 100%; position: relative; overflow: hidden; }
 .subject {
-  min-width: 0; display: flex; align-items: center; gap: 5px; padding: 0 4px;
+  min-width: 0; display: flex; align-items: center; gap: 6px; padding: 0 12px 0 4px;
   overflow: hidden; position: relative; z-index: 2;
 }
 .message { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Branch chips never ellipsis — same behaviour as vscode-git-graph's .gitRef. */
-.refs { flex: 0 0 auto; display: flex; gap: 2px; }
+/* Refs close the column, so that every message starts on the same line. Chips
+   keep their full name unless together they would take over the row. */
+.refs { flex: 0 0 auto; max-width: 60%; display: flex; justify-content: flex-end; gap: 4px; }
 .ref {
-  flex: 0 0 auto; white-space: nowrap;
-  font: 600 10px/15px var(--wgg-font, inherit); padding: 0 5px; border-radius: 2px;
-  border: 1px solid var(--ref-color, var(--wgg-accent));
-  background: color-mix(in srgb, var(--ref-color, var(--wgg-accent)) 18%, transparent);
-  color: var(--wgg-ink);
+  flex: 0 1 auto; min-width: 26px; height: 16px; display: flex; align-items: center; gap: 3px;
+  font-size: 10.5px; line-height: 14px; padding: 0 5px; border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--wgg-ink) 24%, transparent);
+  background: var(--wgg-bg); color: var(--wgg-muted);
 }
-/* Only the checked-out branch is solid, so "you are here" reads at a glance
-   while every other branch is emphasised by its lane-coloured border. */
-.ref.current { background: var(--ref-color, var(--wgg-accent)); color: #fff; }
-/* Remote branches recede by colour rather than by line style: a grey outline
-   with no tint, so they read as "not here" without a busy dashed border. */
-.ref.remote {
-  /* --wgg-faint rather than --wgg-line: the border has to stay legible against
-     both the dark and the light background. */
-  border-color: var(--wgg-faint);
-  background: transparent;
-  color: var(--wgg-muted);
-  font-weight: 400;
-}
-.ref.tag, .ref.stash { background: var(--ref-color); color: #fff; }
-.ref.tag { --ref-color: #0e639c; }
-.ref.stash { --ref-color: #9b2f86; }
+.ref .icon { width: 11px; height: 11px; stroke-width: 1.5; }
+.ref-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Branches carry their lane's colour in the outline and icon; only the
+   checked-out one is solid, so "you are here" reads at a glance. */
+.ref.head { border-color: color-mix(in srgb, var(--ref-color) 65%, transparent); color: var(--wgg-ink); font-weight: 500; }
+.ref.head .icon { color: var(--ref-color); }
+.ref.current { border-color: transparent; background: var(--ref-color); color: var(--wgg-on-lane); font-weight: 600; }
 .author, .date, .oid {
-  min-width: 0; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  min-width: 0; padding-right: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--wgg-ink); position: relative; z-index: 2;
 }
-.date, .author { text-align: center; }
-.author { display: flex; align-items: center; justify-content: center; gap: 5px; }
+.date { color: var(--wgg-muted); font-variant-numeric: tabular-nums; }
+.date .time, .oid { color: var(--wgg-subtle); }
+.row.selected .time, .row.selected .oid, .row.match .oid, .row.compare .oid { color: var(--wgg-muted); }
+.row.match-current :is(.oid, .prefix) { color: var(--wgg-ink); }
+.author { display: flex; align-items: center; gap: 6px; }
 .author-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .avatar {
   position: relative; flex: none; width: 16px; height: 16px; border-radius: 50%; overflow: hidden;
-  display: grid; place-items: center; font: 600 9px/1 var(--wgg-font, inherit); color: #fff;
+  display: grid; place-items: center; font-size: 9px; font-weight: 600; line-height: 1; color: #fff;
   background: var(--avatar-color, var(--wgg-faint));
 }
 .avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
@@ -226,28 +273,30 @@ select, .icon-button {
 .shell[data-hide-date] .col-date, .shell[data-hide-date] .date,
 .shell[data-hide-author] .col-author, .shell[data-hide-author] .author,
 .shell[data-hide-commit] .col-commit, .shell[data-hide-commit] .oid {
-  padding: 0; border-right: 0; visibility: hidden;
+  padding: 0; visibility: hidden;
 }
 .menu {
   position: absolute; z-index: 20; min-width: 190px; max-width: min(320px, 90%); padding: 4px;
-  background: var(--wgg-panel-raised); border: 1px solid var(--wgg-line); border-radius: 4px;
-  box-shadow: 0 4px 14px rgb(0 0 0 / 32%); font-size: 12px;
+  background: var(--wgg-panel-raised); border: 1px solid var(--wgg-line); border-radius: 7px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 24%); font-size: 12px;
 }
 .menu-scroll { max-height: min(340px, 55vh); overflow: auto; scrollbar-color: var(--wgg-faint) transparent; }
 .menu-item {
-  width: 100%; display: flex; align-items: center; gap: 8px; padding: 4px 8px;
-  border: 0; border-radius: 2px; background: transparent; text-align: left; white-space: nowrap;
+  width: 100%; height: 26px; display: flex; align-items: center; gap: 7px; padding: 0 8px;
+  border: 0; border-radius: 4px; background: transparent; text-align: left; white-space: nowrap;
 }
 .menu-item:hover:not(:disabled) { background: var(--wgg-hover); }
 .menu-item:disabled { color: var(--wgg-faint); cursor: default; }
-.menu-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.menu-check { flex: none; width: 12px; text-align: center; color: var(--wgg-accent); }
+.menu-icon { flex: none; width: 14px; color: var(--wgg-muted); }
+.menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.menu-check { color: var(--wgg-accent); visibility: hidden; }
+.menu-check .icon { stroke-width: 1.8; }
+[aria-checked="true"] .menu-check { visibility: visible; }
 .menu-group {
-  padding: 6px 8px 2px; color: var(--wgg-muted); font-size: 10px; font-weight: 600;
-  text-transform: uppercase; letter-spacing: 0.04em;
+  padding: 7px 8px 3px; color: var(--wgg-subtle); font-size: 10.5px; font-weight: 600;
 }
-.menu-separator { height: 1px; margin: 4px 2px; background: var(--wgg-line); }
-.oid { font-family: var(--wgg-mono, ui-monospace, SFMono-Regular, Consolas, monospace); font-size: 11px; text-align: center; }
+.menu-separator { height: 1px; margin: 4px 0; background: var(--wgg-line); }
+.oid { font-family: var(--wgg-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); font-size: 11px; }
 .graph {
   /* Clip to the graph column so strokes never paint over description text, and
      paint above the expanded details panel so lanes cross it unbroken — the
@@ -256,63 +305,92 @@ select, .icon-button {
   width: var(--wgg-graph-width); overflow: hidden;
 }
 .graph path { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; }
-.graph circle { stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 .inline-details {
   position: absolute; left: 0; right: 0; z-index: 3;
   display: flex; overflow: hidden;
   padding-left: var(--wgg-graph-width);
-  background: var(--wgg-panel);
+  background: var(--wgg-details);
   border-top: 1px solid var(--wgg-line); border-bottom: 1px solid var(--wgg-line);
   font-size: 12px;
 }
-.details-summary { flex: 1 1 55%; min-width: 0; overflow: auto; padding: 8px 12px 12px; }
-.details-files {
-  flex: 1 1 45%; min-width: 0; overflow: auto; padding: 5px 26px 8px 8px;
-  border-left: 1px solid var(--wgg-line);
+.details-summary {
+  flex: 1 1 57%; min-width: 0; overflow: auto; padding: 12px 20px 12px 4px;
+  display: flex; flex-direction: column; gap: 8px;
 }
-.details-close {
-  position: absolute; top: 3px; right: 5px; z-index: 1;
-  width: 22px; height: 22px; padding: 0; border: 0; border-radius: 2px;
-  background: transparent; color: var(--wgg-muted); font-size: 14px; line-height: 1;
+.details-summary > * { flex: none; }
+.details-files { flex: 1 1 43%; min-width: 0; overflow: auto; padding: 8px; border-left: 1px solid var(--wgg-line); }
+.details-close { position: absolute; top: 6px; right: 6px; z-index: 1; width: 22px; height: 22px; }
+.details-heading { margin: 0; font-size: 15px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
+.byline, .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 11.5px; color: var(--wgg-muted); }
+.byline strong { color: var(--wgg-ink); font-weight: 500; }
+.byline .avatar { width: 18px; height: 18px; }
+.meta { column-gap: 16px; color: var(--wgg-subtle); }
+.meta .oid-value {
+  color: var(--wgg-muted); overflow-wrap: anywhere;
+  font: 11px/17px var(--wgg-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
 }
-.details-close:hover { background: var(--wgg-hover); color: var(--wgg-ink); }
-.details-heading { margin: 0 0 6px; font-size: 12px; font-weight: 600; }
-.meta { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 10px; margin: 0; }
-.meta dt { color: var(--wgg-muted); font-weight: 600; }
-.meta dd { margin: 0; overflow-wrap: anywhere; }
-.meta .oid-value { font-family: var(--wgg-mono, ui-monospace, SFMono-Regular, Consolas, monospace); font-size: 11px; }
-.commit-body { margin: 10px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
-.actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 12px; }
+.meta button.oid-value { padding: 0; border: 0; background: none; color: var(--wgg-link); }
+.meta button.oid-value:hover { text-decoration: underline; }
+.commit-body {
+  margin: 0; max-width: 72ch; color: var(--wgg-muted); line-height: 18px;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+/* Stays in reach under a long message; the panel's own padding is part of it. */
+.actions {
+  position: sticky; bottom: -12px; display: flex; flex-wrap: wrap; gap: 6px;
+  margin: auto 0 -12px; padding: 8px 0 12px; background: var(--wgg-details);
+}
 .action {
-  border: 1px solid var(--wgg-line); border-radius: 2px; background: var(--wgg-panel-raised);
-  padding: 3px 8px; font-size: 11px;
+  height: 24px; display: inline-flex; align-items: center; gap: 5px; padding: 0 9px 0 7px;
+  border: 1px solid var(--wgg-line); border-radius: 5px; background: transparent; font-size: 11.5px; font-weight: 500;
 }
-.action.primary { border-color: var(--wgg-accent); background: #0e639c; color: #fff; }
+.action .icon { width: 13px; height: 13px; }
+.action:hover:not(:disabled) { background: var(--wgg-hover); }
+.action:disabled { color: var(--wgg-muted); cursor: default; }
+.action.primary { border-color: transparent; background: var(--wgg-button); color: var(--wgg-on-button); }
+.action.primary:hover { background: color-mix(in srgb, var(--wgg-button) 88%, var(--wgg-ink)); }
+.files-summary { display: flex; align-items: center; gap: 8px; height: 24px; margin: 0 0 4px; padding: 0 30px 0 8px; font-size: 11.5px; }
+.files-summary strong { font-weight: 600; }
 .tree, .tree ul { margin: 0; padding: 0; list-style: none; }
 .tree ul { padding-left: 14px; }
 .tree-dir, .tree-file {
-  width: 100%; display: flex; align-items: center; gap: 6px; padding: 1px 4px;
-  border: 0; border-radius: 0; background: transparent; text-align: left;
-  font-size: 11px; white-space: nowrap;
+  width: 100%; height: 22px; display: flex; align-items: center; gap: 6px; padding: 0 8px;
+  border: 0; border-radius: 3px; background: transparent; text-align: left;
+  font-size: 11.5px; white-space: nowrap;
 }
 .tree-dir:hover, .tree-file:hover { background: var(--wgg-hover); }
 .tree-file.active { background: var(--wgg-selected); }
-.twistie { flex: none; width: 10px; color: var(--wgg-muted); font-size: 9px; }
+.twistie { flex: none; color: var(--wgg-subtle); }
+.twistie .icon { width: 12px; height: 12px; stroke-width: 1.5; }
+[aria-expanded="false"] > .twistie { transform: rotate(-90deg); }
 .dir-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--wgg-muted); }
-.change-code { flex: none; width: 12px; text-align: center; font: 11px var(--wgg-mono, ui-monospace, monospace); color: var(--wgg-muted); }
-.change-code.add { color: #81b88b; }
-.change-code.modify { color: #e2c08d; }
-.change-code.delete { color: #f14c4c; }
-.change-code.rename, .change-code.copy { color: #6cb8e6; }
+.change-code {
+  flex: none; width: 12px; text-align: center; color: var(--wgg-muted);
+  font: 600 10.5px var(--wgg-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+}
+.change-code.add { color: var(--wgg-added); }
+.change-code.modify { color: var(--wgg-warning); }
+.change-code.delete { color: var(--wgg-deleted); }
+.change-code.rename, .change-code.copy { color: var(--wgg-link); }
 .change-path { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; }
-.stats { flex: none; font: 10px var(--wgg-mono, ui-monospace, monospace); color: var(--wgg-muted); }
-.no-changes { margin: 6px 4px; color: var(--wgg-faint); font-size: 11px; }
+.stats {
+  flex: none; display: inline-flex; align-items: center; gap: 6px; color: var(--wgg-muted);
+  font: 10.5px var(--wgg-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-variant-numeric: tabular-nums;
+}
+.stats .added { color: var(--wgg-added); }
+.stats .deleted { color: var(--wgg-deleted); }
+.change-bar { display: inline-flex; gap: 1.5px; }
+.change-bar i { width: 6px; height: 6px; border-radius: 1.5px; background: var(--wgg-deleted); }
+.change-bar i.on { background: var(--wgg-added); }
+.no-changes { margin: 0; padding: 4px 8px; color: var(--wgg-muted); font-size: 11.5px; }
+.details-summary > .no-changes { padding: 0; }
 .patch {
-  margin: 10px 0 0; padding: 10px; overflow: auto; border: 1px solid var(--wgg-line);
-  background: var(--wgg-bg); font: 10px/1.55 var(--wgg-mono, ui-monospace, monospace); white-space: pre; tab-size: 2;
+  margin: 0; padding: 10px; overflow: auto; border: 1px solid var(--wgg-line); border-radius: 5px;
+  background: var(--wgg-bg); font: 10px/1.55 var(--wgg-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); white-space: pre; tab-size: 2;
 }
 .empty, .loading, .error { display: grid; place-items: center; min-height: 220px; color: var(--wgg-muted); text-align: center; padding: 30px; }
-.error { color: #ff8585; }
+.error { color: var(--wgg-deleted); }
 /* Waiting states breathe rather than blink: a slow opacity swell on the whole
    surface plus a sheen travelling along each placeholder bar. Both animate only
    opacity and transform, so they stay smooth while Git is being read. */
@@ -320,7 +398,7 @@ select, .icon-button {
 @keyframes wgg-sheen { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 .pending { position: relative; animation: wgg-breathe 2.6s ease-in-out infinite; }
 .pending-bar {
-  position: relative; overflow: hidden; height: 8px; border-radius: 4px;
+  position: relative; overflow: hidden; height: 8px; border-radius: 2px;
   background: color-mix(in srgb, var(--wgg-line) 55%, transparent);
 }
 .pending-bar::after {
@@ -384,7 +462,8 @@ select, .icon-button {
     min-width: max(100%, calc(var(--wgg-graph-width) + 160px + var(--wgg-commit-width)));
   }
   .col-date, .col-author, .date, .author { display: none; }
-  .inline-details { flex-direction: column; padding-left: 12px; }
+  /* The lanes cross the panel here too, so its text keeps clear of them. */
+  .inline-details { flex-direction: column; padding-left: min(var(--wgg-graph-width), 40%); }
   .details-files { border-left: 0; border-top: 1px solid var(--wgg-line); }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -449,7 +528,8 @@ function avatarColour(email: string): string {
   for (let index = 0; index < email.length; index += 1) {
     hash = (hash * 31 + email.charCodeAt(index)) % 360;
   }
-  return `hsl(${hash} 44% 40%)`;
+  // Spread by the golden angle, so that similar addresses do not look alike.
+  return `hsl(${(hash * 137) % 360} 38% 34%)`;
 }
 
 /**
@@ -515,6 +595,25 @@ function svgElement<K extends keyof SVGElementTagNameMap>(
 ): SVGElementTagNameMap[K] {
   const element = document.createElementNS("http://www.w3.org/2000/svg", name);
   for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+  return element;
+}
+
+function laneColour(colour: number): string {
+  return `var(--wgg-lane-${colour % LANE_COLOURS})`;
+}
+
+function icon(name: IconName): string {
+  return `<svg class="icon" viewBox="0 0 16 16" aria-hidden="true">${ICONS[name]}</svg>`;
+}
+
+function textElement<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className: string,
+  text: string
+): HTMLElementTagNameMap[K] {
+  const element = document.createElement(tag);
+  element.className = className;
+  element.textContent = text;
   return element;
 }
 
@@ -888,26 +987,28 @@ export class WebGitGraphElement extends HTMLElementBase {
     shell.innerHTML = `
       <div class="toolbar">
         <div class="branch-control">
-          <strong>Branches:</strong>
           <button class="ref-select" type="button" aria-haspopup="menu" aria-expanded="false"
             aria-label="Select branches and tags">
-            <span class="ref-select-label">Show All</span><span class="caret">▾</span>
+            ${icon("branch")}<span class="ref-select-label">All branches</span><span class="caret">${icon("down")}</span>
           </button>
         </div>
         <label class="remote-control">
           <input class="remote-toggle" type="checkbox" checked>
-          <span>Show Remote Branches</span>
+          <span>Remote branches</span>
         </label>
         <span class="repository-name"></span>
         <div class="tools">
           <div class="find">
-            <input class="search" type="search" placeholder="Find commits…" aria-label="Search commits">
+            ${icon("search")}
+            <input class="search" type="search" placeholder="Find commits" aria-label="Search commits">
             <span class="search-count" hidden></span>
-            <button class="icon-button search-prev" type="button" aria-label="Previous match" disabled>↑</button>
-            <button class="icon-button search-next" type="button" aria-label="Next match" disabled>↓</button>
+            <span class="find-nav">
+              <button class="icon-button search-prev" type="button" aria-label="Previous match" disabled>${icon("up")}</button>
+              <button class="icon-button search-next" type="button" aria-label="Next match" disabled>${icon("down")}</button>
+            </span>
           </div>
-          <button class="icon-button refresh" type="button" aria-label="Refresh" title="Refresh">↻</button>
-          <button class="icon-button theme-toggle" type="button" aria-label="Toggle theme">◐</button>
+          <button class="icon-button refresh" type="button" aria-label="Refresh" title="Refresh">${icon("refresh")}</button>
+          <button class="icon-button theme-toggle" type="button" aria-label="Toggle theme">${icon("theme")}</button>
         </div>
       </div>
       <div class="body">
@@ -988,7 +1089,7 @@ export class WebGitGraphElement extends HTMLElementBase {
     const selected = this.#selectedRefs;
     shell.querySelector<HTMLElement>(".ref-select-label")!.textContent =
       selected.length === 0
-        ? "Show All"
+        ? "All branches"
         : selected.length === 1
           ? shortRefName(selected[0]!)
           : `${selected.length} selected`;
@@ -1077,23 +1178,25 @@ export class WebGitGraphElement extends HTMLElementBase {
 
   #menuItem(
     label: string,
-    options: { enabled?: boolean; checked?: boolean; onSelect: () => void }
+    options: { icon?: IconName; colour?: string; enabled?: boolean; checked?: boolean; onSelect: () => void }
   ): HTMLButtonElement {
     const item = document.createElement("button");
     item.className = "menu-item";
     item.type = "button";
-    item.setAttribute("role", "menuitem");
+    item.setAttribute("role", options.checked === undefined ? "menuitem" : "menuitemcheckbox");
     item.disabled = options.enabled === false;
+    const symbol = document.createElement("span");
+    symbol.className = "menu-icon";
+    if (options.icon) symbol.innerHTML = icon(options.icon);
+    if (options.colour) symbol.style.color = options.colour;
+    item.append(symbol, textElement("span", "menu-label", label));
     if (options.checked !== undefined) {
+      item.setAttribute("aria-checked", String(options.checked));
       const check = document.createElement("span");
       check.className = "menu-check";
-      check.textContent = options.checked ? "✓" : "";
+      check.innerHTML = icon("check");
       item.append(check);
     }
-    const text = document.createElement("span");
-    text.className = "menu-label";
-    text.textContent = label;
-    item.append(text);
     item.addEventListener("click", options.onSelect);
     return item;
   }
@@ -1101,13 +1204,14 @@ export class WebGitGraphElement extends HTMLElementBase {
   #openRefMenu(anchor: HTMLElement): void {
     const menu = this.#openMenu("refs", anchor);
     const groups: ReadonlyArray<readonly [string, GitGraphRef["kind"]]> = [
-      ["Local Branches", "head"],
-      ["Remote Branches", "remote"],
+      ["Local branches", "head"],
+      ["Remote branches", "remote"],
       ["Tags", "tag"]
     ];
-    const checks = new Map<string, HTMLElement>();
-    const selected = () => new Set(this.#selectedRefs);
-    const allItem = this.#menuItem("Show All", {
+    const items = new Map<string, HTMLElement>();
+    const colours = new Map(this.#layout.nodes.map((node) => [node.oid, laneColour(node.colour)]));
+    const allItem = this.#menuItem("All branches", {
+      icon: "branch",
       checked: this.#selectedRefs.length === 0,
       onSelect: () => this.#applyRefs([])
     });
@@ -1126,10 +1230,13 @@ export class WebGitGraphElement extends HTMLElementBase {
       scroll.append(title);
       for (const ref of refs) {
         const item = this.#menuItem(shortRefName(ref.name), {
+          icon: REF_ICONS[kind],
+          // Matches the lane on screen; a branch further down has none yet.
+          colour: kind === "head" ? colours.get(ref.target) : undefined,
           checked: this.#selectedRefs.includes(ref.name),
           onSelect: () => this.#toggleRef(ref.name)
         });
-        checks.set(ref.name, item.querySelector<HTMLElement>(".menu-check")!);
+        items.set(ref.name, item);
         scroll.append(item);
         count += 1;
       }
@@ -1140,9 +1247,9 @@ export class WebGitGraphElement extends HTMLElementBase {
     // Ticking a branch keeps the menu open, so the checks are refreshed in
     // place rather than by rebuilding (which would lose the scroll position).
     this.#menuSync = () => {
-      const active = selected();
-      allItem.querySelector<HTMLElement>(".menu-check")!.textContent = active.size === 0 ? "✓" : "";
-      for (const [name, check] of checks) check.textContent = active.has(name) ? "✓" : "";
+      const active = new Set(this.#selectedRefs);
+      allItem.setAttribute("aria-checked", String(active.size === 0));
+      for (const [name, item] of items) item.setAttribute("aria-checked", String(active.has(name)));
     };
     const anchorBox = anchor.getBoundingClientRect();
     const host = this.getBoundingClientRect();
@@ -1178,21 +1285,23 @@ export class WebGitGraphElement extends HTMLElementBase {
     this.#markContextRow();
     const subject = commit.message.split("\n", 1)[0] ?? "";
     menu.append(
-      this.#menuItem("Copy Commit Hash", {
+      this.#menuItem("Copy commit hash", {
+        icon: "copy",
         enabled: commit.kind !== "working-tree",
         onSelect: () => {
           this.#closeMenu();
           void this.#copy(commit.oid);
         }
       }),
-      this.#menuItem("Copy Commit Subject", {
+      this.#menuItem("Copy commit subject", {
         enabled: subject.length > 0,
         onSelect: () => {
           this.#closeMenu();
           void this.#copy(subject);
         }
       }),
-      this.#menuItem("Compare with Selected Commit", {
+      this.#menuItem("Compare with selected commit", {
+        icon: "compare",
         enabled: Boolean(
           this.#selectedOid && this.#selectedOid !== commit.oid && this.#provider?.compare
         ),
@@ -1206,7 +1315,9 @@ export class WebGitGraphElement extends HTMLElementBase {
     if (commit.url) {
       const url = commit.url;
       menu.append(
-        this.#menuItem("Open in Remote ↗", {
+        Object.assign(document.createElement("div"), { className: "menu-separator" }),
+        this.#menuItem("Open in remote", {
+          icon: "external",
           onSelect: () => {
             this.#closeMenu();
             window.open(url, "_blank", "noopener,noreferrer");
@@ -1516,27 +1627,32 @@ export class WebGitGraphElement extends HTMLElementBase {
     row.className = "row";
     row.classList.toggle("merge", commit.parents.length > 1);
     row.classList.toggle("working-tree", commit.kind === "working-tree");
+    row.classList.toggle("stash", commit.kind === "stash");
     row.dataset.oid = commit.oid;
     row.dataset.index = String(index);
     row.setAttribute("role", "row");
     row.innerHTML = `
       <div class="graph-cell" role="gridcell"></div>
-      <div class="subject" role="gridcell"><div class="refs"></div><span class="message"></span></div>
+      <div class="subject" role="gridcell"><span class="message"></span><div class="refs"></div></div>
       <div class="date" role="gridcell"></div>
       <div class="author" role="gridcell"></div>
       <div class="oid" role="gridcell"></div>`;
-    row.querySelector<HTMLElement>(".message")!.textContent = commit.message.split("\n", 1)[0] ?? "";
+    const subject = commit.message.split("\n", 1)[0] ?? "";
+    // A conventional-commit prefix steps back so the change itself reads first.
+    const prefix = /^[a-z]+(?:\([^)]*\))?!?:(?= )/.exec(subject)?.[0] ?? "";
+    const message = row.querySelector<HTMLElement>(".message")!;
+    if (prefix) message.append(textElement("span", "prefix", prefix));
+    message.append(subject.slice(prefix.length));
     const authorCell = row.querySelector<HTMLElement>(".author")!;
     if (this.avatars && commit.kind !== "working-tree") authorCell.append(this.#avatarElement(commit));
-    const authorName = document.createElement("span");
-    authorName.className = "author-name";
-    authorName.textContent = commit.author?.name ?? "—";
-    authorCell.append(authorName);
-    row.querySelector<HTMLElement>(".date")!.textContent = formatDate(
-      this.#commitDate(commit),
-      this.dateFormat
-    );
-    row.querySelector<HTMLElement>(".oid")!.textContent = shortOid(commit.oid);
+    authorCell.append(textElement("span", "author-name", commit.author?.name ?? "—"));
+    const date = formatDate(this.#commitDate(commit), this.dateFormat);
+    const day = this.dateFormat === "datetime" ? date.split(" ", 1)[0]! : date;
+    const dateCell = row.querySelector<HTMLElement>(".date")!;
+    dateCell.append(day);
+    if (day !== date) dateCell.append(textElement("span", "time", date.slice(day.length)));
+    row.querySelector<HTMLElement>(".oid")!.textContent =
+      commit.kind === "working-tree" ? "—" : shortOid(commit.oid);
     const refs = row.querySelector<HTMLElement>(".refs")!;
     const seenLabels = new Set<string>();
     for (const ref of commitRefs) {
@@ -1546,14 +1662,11 @@ export class WebGitGraphElement extends HTMLElementBase {
       seenLabels.add(dedupeKey);
       const badge = document.createElement("span");
       badge.className = `ref ${ref.kind}`;
-      const prefix =
-        ref.kind === "tag" ? "◇" : ref.kind === "stash" ? "≋" : ref.kind === "remote" ? "↗" : "⑂";
-      badge.textContent = `${prefix} ${label}`;
+      badge.innerHTML = icon(REF_ICONS[ref.kind]);
+      badge.append(textElement("span", "ref-label", label));
       badge.title = label;
       const node = this.#layout.nodes[index];
-      if (node && LANE_COLOURED_REFS.has(ref.kind)) {
-        badge.style.setProperty("--ref-color", PALETTE[node.colour % PALETTE.length]!);
-      }
+      if (node) badge.style.setProperty("--ref-color", laneColour(node.colour));
       refs.append(badge);
       if (seenLabels.size >= 4) break;
     }
@@ -1672,7 +1785,7 @@ export class WebGitGraphElement extends HTMLElementBase {
       svg.append(
         svgElement("path", {
           d: `M ${x} 0 V ${height}`,
-          stroke: PALETTE[segment.colour % PALETTE.length]!,
+          stroke: laneColour(segment.colour),
           ...(segment.dangling ? { "stroke-dasharray": "3 4" } : {})
         })
       );
@@ -1706,7 +1819,14 @@ export class WebGitGraphElement extends HTMLElementBase {
       this.#rowTop(row, selectedIndex) -
       this.#rowTop(start, selectedIndex) +
       this.#rowHeight * 0.5;
-    for (const segment of this.#layout.segments) {
+    const { nodes, segments } = this.#layout;
+    // The lane from the working tree down to its commit is not history yet.
+    const worktree = this.#page.commits[0];
+    const uncommittedEnd =
+      worktree?.kind === "working-tree"
+        ? this.#page.commits.findIndex((commit) => commit.oid === worktree.parents[0])
+        : -1;
+    for (const segment of segments) {
       if (segment.to.row < start || segment.from.row >= end) continue;
       // From one row above, so that a lane entering this part is drawn up to
       // its edge and meets the part before it.
@@ -1717,27 +1837,49 @@ export class WebGitGraphElement extends HTMLElementBase {
       const y1 = y(fromRow);
       const y2 = y(toRow);
       const anchorTop = segment.anchor === "from";
+      const uncommitted = segment.to.row <= uncommittedEnd && segment.colour === nodes[0]!.colour;
       svg.append(
         svgElement("path", {
           d: this.#segmentPath(x1, x2, y1, y2, anchorTop),
-          stroke: PALETTE[segment.colour % PALETTE.length]!,
-          ...(segment.dangling ? { "stroke-dasharray": "3 4" } : {})
+          stroke: uncommitted ? "var(--wgg-faint)" : laneColour(segment.colour),
+          ...(uncommitted || segment.dangling ? { "stroke-dasharray": "2.5 3" } : {})
         })
       );
     }
-    for (const node of this.#layout.nodes) {
-      if (node.row < start || node.row >= end) continue;
-      const colour = node.kind === "working-tree" ? "var(--wgg-faint)" : PALETTE[node.colour % PALETTE.length]!;
+    for (const node of nodes.slice(start, end)) {
+      this.#drawNode(svg, node, laneX(node.lane), y(node.row), node.row === selectedIndex);
+    }
+  }
+
+  /** Shape tells the kinds apart, so the graph also reads without colour. */
+  #drawNode(svg: SVGSVGElement, node: GitGraphNode, x: number, y: number, selected: boolean): void {
+    const background = "var(--wgg-bg)";
+    const colour = laneColour(node.colour);
+    const circle = (r: number, fill: string, stroke = "none", width = 0) =>
       svg.append(
-        svgElement("circle", {
-          cx: `${laneX(node.lane)}`,
-          cy: `${y(node.row)}`,
-          r: node.kind === "working-tree" ? "4.5" : node.kind === "stash" ? "4" : "3.5",
-          fill: node.oid === this.#page.head || node.kind === "working-tree" ? "var(--wgg-bg)" : colour,
-          stroke: colour
+        svgElement("circle", { cx: `${x}`, cy: `${y}`, r: `${r}`, fill, stroke, "stroke-width": `${width}` })
+      );
+    if (node.kind === "working-tree") {
+      circle(4, background, "var(--wgg-faint)", 1.5);
+      return;
+    }
+    if (node.kind === "stash") {
+      svg.append(
+        svgElement("rect", {
+          x: `${x - 3.6}`, y: `${y - 3.6}`, width: "7.2", height: "7.2", rx: "1.6",
+          fill: background, stroke: colour, "stroke-width": "1.6"
         })
       );
+      return;
     }
+    if (selected) circle(7, `color-mix(in srgb, ${colour} 32%, transparent)`);
+    // A gap in the lane sets the node off from it.
+    else circle(5.5, background);
+    if (node.oid === this.#page.head) {
+      circle(4.2, background, colour, 2);
+      circle(1.6, colour);
+    } else if (this.#page.commits[node.row]!.parents.length > 1) circle(3.4, background, colour, 1.8);
+    else circle(4, colour);
   }
 
   #segmentPath(x1: number, x2: number, y1: number, y2: number, anchorTop: boolean): string {
@@ -1860,7 +2002,7 @@ export class WebGitGraphElement extends HTMLElementBase {
     if (details.firstChild && built && signature.every((value, index) => value === built[index])) return;
     this.#detailsSignature = signature;
     details.innerHTML = `
-      <button class="details-close" type="button" aria-label="Close details">×</button>
+      <button class="icon-button details-close" type="button" aria-label="Close details">${icon("close")}</button>
       <div class="details-summary"></div>
       <div class="details-files"></div>`;
     details.querySelector(".details-close")?.addEventListener("click", () => this.#closeDetails());
@@ -1886,54 +2028,45 @@ export class WebGitGraphElement extends HTMLElementBase {
       summary.append(pendingBars(PENDING_FILE_WIDTHS.slice(0, 3)));
       return;
     }
-    const meta = document.createElement("dl");
-    meta.className = "meta";
-    const fields: Array<readonly [string, string, boolean?]> = [
-      ["Commit", commit.kind === "working-tree" ? "uncommitted changes" : commit.oid, true],
-      ["Parents", commit.parents.map(shortOid).join(", ") || "root commit", true],
-      ["Author", `${commit.author?.name ?? "Unknown"}${commit.author?.email ? ` <${commit.author.email}>` : ""}`],
-      // The panel always shows the absolute timestamp, whatever the column shows.
-      ["Date", formatDate(this.#commitDate(commit))]
-    ];
-    for (const [label, value, mono] of fields) {
-      const dt = document.createElement("dt");
-      const dd = document.createElement("dd");
-      dt.textContent = label;
-      dd.textContent = value;
-      if (mono) dd.className = "oid-value";
-      meta.append(dt, dd);
+    const text = (this.#details?.body ?? commit.message).trim();
+    const title = commit.message.trim().split("\n", 1)[0]!;
+    summary.append(textElement("h2", "details-heading", title));
+    if (commit.author) {
+      const byline = document.createElement("div");
+      byline.className = "byline";
+      if (this.avatars) byline.append(this.#avatarElement(commit));
+      byline.append(textElement("strong", "", commit.author.name));
+      if (commit.author.email) byline.append(textElement("span", "", `<${commit.author.email}>`));
+      // Always the absolute timestamp, whatever the column shows.
+      byline.append(textElement("span", "", formatDate(this.#commitDate(commit))));
+      summary.append(byline);
     }
-    summary.append(meta);
-    const body = document.createElement("p");
-    body.className = "commit-body";
-    body.textContent = (this.#details?.body ?? commit.message).trim();
-    summary.append(body);
+    const body = (text.startsWith(title) ? text.slice(title.length) : text).trim();
+    if (body) summary.append(textElement("p", "commit-body", body));
+    summary.append(this.#identityElement(commit));
     const actions = document.createElement("div");
     actions.className = "actions";
-    actions.innerHTML = `<button class="action primary copy" type="button">Copy SHA</button>`;
-    actions.querySelector(".copy")?.addEventListener("click", () => void this.#copy(commit.oid));
+    if (commit.kind !== "working-tree") {
+      const copy = this.#actionButton("copy", "Copy SHA", () => void this.#copy(commit.oid));
+      copy.classList.add("primary");
+      actions.append(copy);
+    }
     // Only offered when the provider can actually diff two revisions, so the
     // affordance never leads to a silent no-op.
     if (this.#provider?.compare) {
-      const compareAction = document.createElement("button");
-      compareAction.className = "action compare-action";
-      compareAction.type = "button";
-      compareAction.textContent = "Compare with…";
-      compareAction.addEventListener("click", () => {
-        compareAction.textContent = IS_APPLE
-          ? "Cmd-click another commit"
-          : "Ctrl-click another commit";
-        compareAction.disabled = true;
+      const compare = this.#actionButton("compare", "Compare with…", () => {
+        compare.lastElementChild!.textContent = `${IS_APPLE ? "Cmd" : "Ctrl"}-click another commit`;
+        compare.disabled = true;
         this.#root.querySelector<HTMLElement>(".scroller")?.focus();
       });
-      actions.append(compareAction);
+      actions.append(compare);
     }
     if (commit.url) {
-      const open = document.createElement("button");
-      open.className = "action";
-      open.textContent = "Open remote ↗";
-      open.addEventListener("click", () => window.open(commit.url, "_blank", "noopener,noreferrer"));
-      actions.append(open);
+      actions.append(
+        this.#actionButton("external", "Open remote", () =>
+          window.open(commit.url, "_blank", "noopener,noreferrer")
+        )
+      );
     }
     summary.append(actions);
     // Everything above is already known from the commit row, so it paints at
@@ -1955,25 +2088,61 @@ export class WebGitGraphElement extends HTMLElementBase {
       parentOid && this.#provider?.getFileDiff
         ? { base: { kind: "commit", oid: parentOid }, head: revisionFor(commit) }
         : undefined;
-    if (this.#fileDiff) {
-      summary.append(this.#patchElement());
-    } else if (diff && changes.length > 0) {
-      summary.append(this.#panelNote("Select a file to view its diff."));
-    }
+    this.#showPatch(summary);
     this.#renderFileTree(files, changes, diff);
   }
 
   #panelNote(text: string): HTMLElement {
-    const note = document.createElement("p");
-    note.className = "no-changes";
-    note.textContent = text;
-    return note;
+    return textElement("p", "no-changes", text);
+  }
+
+  #actionButton(name: IconName, label: string, onClick: () => void): HTMLButtonElement {
+    const button = document.createElement("button");
+    button.className = "action";
+    button.type = "button";
+    button.innerHTML = icon(name);
+    button.append(textElement("span", "", label));
+    button.addEventListener("click", onClick);
+    return button;
+  }
+
+  /** The full hash, and the parents — as links where the commit is loaded. */
+  #identityElement(commit: GitGraphCommit): HTMLElement {
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const field = (label: string, ...values: HTMLElement[]) => {
+      const element = textElement("span", "", label);
+      for (const value of values) element.append(" ", value);
+      meta.append(element);
+    };
+    if (commit.kind !== "working-tree") field("Commit", textElement("span", "oid-value", commit.oid));
+    if (commit.parents.length === 0) field("Root commit");
+    else {
+      const loaded = new Set(this.#page.commits.map((item) => item.oid));
+      const parents = commit.parents.map((oid) => {
+        if (!loaded.has(oid)) return textElement("span", "oid-value", shortOid(oid));
+        const link = textElement("button", "oid-value", shortOid(oid));
+        link.type = "button";
+        link.addEventListener("click", () => this.selectCommit(oid));
+        return link;
+      });
+      field(parents.length > 1 ? "Parents" : "Parent", ...parents);
+    }
+    return meta;
   }
 
   /** Drops the shown patch together with any request still reading one. */
   #clearFileDiff(): void {
     this.#diffAbort?.abort();
     this.#fileDiff = undefined;
+  }
+
+  /** Shows the open file's patch, and brings it into view past a long message. */
+  #showPatch(summary: HTMLElement): void {
+    if (!this.#fileDiff) return;
+    const patch = this.#patchElement();
+    summary.append(patch);
+    summary.scrollTop = patch.offsetTop - summary.offsetTop - 8;
   }
 
   #patchElement(): HTMLElement {
@@ -1987,20 +2156,11 @@ export class WebGitGraphElement extends HTMLElementBase {
   }
 
   #renderComparison(summary: HTMLElement, files: HTMLElement, comparison: GitGraphComparison): void {
-    const heading = document.createElement("h2");
-    heading.className = "details-heading";
-    heading.textContent = `${this.#revisionLabel(comparison.base)} → ${this.#revisionLabel(comparison.head)}`;
-    summary.append(heading);
-    const stats = document.createElement("p");
-    stats.className = "stats";
-    stats.textContent = `${comparison.changes.length} files · +${comparison.additions} −${comparison.deletions}${comparison.truncated ? " · truncated" : ""}`;
-    summary.append(stats);
+    const range = `${this.#revisionLabel(comparison.base)} → ${this.#revisionLabel(comparison.head)}`;
+    summary.append(textElement("h2", "details-heading", range));
+    if (comparison.truncated) summary.append(this.#panelNote("Only part of the changed files is listed."));
     if (comparison.note) summary.append(this.#panelNote(comparison.note));
-    if (this.#fileDiff) {
-      summary.append(this.#patchElement());
-    } else if (comparison.changes.length > 0) {
-      summary.append(this.#panelNote("Select a file to view its diff."));
-    }
+    this.#showPatch(summary);
     this.#renderFileTree(files, comparison.changes, {
       base: comparison.base,
       head: comparison.head,
@@ -2017,10 +2177,45 @@ export class WebGitGraphElement extends HTMLElementBase {
       container.innerHTML = `<p class="no-changes">No file changes.</p>`;
       return;
     }
+    const summary = document.createElement("p");
+    summary.className = "files-summary";
+    summary.append(textElement("strong", "", `${changes.length} ${changes.length === 1 ? "file" : "files"} changed`));
+    const total = (key: "additions" | "deletions") =>
+      changes.some((change) => change[key] !== undefined)
+        ? changes.reduce((sum, change) => sum + (change[key] ?? 0), 0)
+        : undefined;
+    summary.append(
+      this.#statsElement(
+        diff?.comparison?.additions ?? total("additions"),
+        diff?.comparison?.deletions ?? total("deletions")
+      )
+    );
     const list = document.createElement("ul");
     list.className = "tree";
     this.#renderTreeLevel(list, buildFileTree(changes), "", diff);
-    container.append(list);
+    container.append(summary, list);
+  }
+
+  #statsElement(additions = 0, deletions = 0): HTMLElement {
+    const stats = document.createElement("span");
+    stats.className = "stats";
+    if (additions > 0) stats.append(textElement("span", "added", `+${additions}`));
+    if (deletions > 0) stats.append(textElement("span", "deleted", `−${deletions}`));
+    return stats;
+  }
+
+  /** How a file's change splits into added and deleted lines, at a glance. */
+  #changeBar(additions: number, deletions: number): HTMLElement {
+    const bar = document.createElement("span");
+    bar.className = "change-bar";
+    bar.setAttribute("aria-hidden", "true");
+    // Either side keeps at least one square as long as it has any lines.
+    const share = Math.round((CHANGE_BAR * additions) / (additions + deletions));
+    const added = Math.min(Math.max(share, additions > 0 ? 1 : 0), CHANGE_BAR - (deletions > 0 ? 1 : 0));
+    for (let index = 0; index < CHANGE_BAR; index += 1) {
+      bar.append(textElement("i", index < added ? "on" : "", ""));
+    }
+    return bar;
   }
 
   #renderTreeLevel(
@@ -2045,11 +2240,8 @@ export class WebGitGraphElement extends HTMLElementBase {
       toggle.setAttribute("aria-expanded", String(!collapsed));
       const twistie = document.createElement("span");
       twistie.className = "twistie";
-      twistie.textContent = collapsed ? "▸" : "▾";
-      const label = document.createElement("span");
-      label.className = "dir-name";
-      label.textContent = name;
-      toggle.append(twistie, label);
+      twistie.innerHTML = icon("down");
+      toggle.append(twistie, textElement("span", "dir-name", name));
       toggle.addEventListener("click", () => {
         if (collapsed) this.#collapsedDirs.delete(path);
         else this.#collapsedDirs.add(path);
@@ -2078,11 +2270,9 @@ export class WebGitGraphElement extends HTMLElementBase {
       path.textContent = change.previousPath
         ? `${baseName(change.previousPath)} → ${baseName(change.path)}`
         : baseName(change.path);
-      const stats = document.createElement("span");
-      stats.className = "stats";
-      stats.textContent = change.binary
-        ? "binary"
-        : `${change.additions === undefined ? "" : `+${change.additions}`} ${change.deletions === undefined ? "" : `−${change.deletions}`}`.trim();
+      const { additions = 0, deletions = 0 } = change;
+      const stats = change.binary ? textElement("span", "stats", "binary") : this.#statsElement(additions, deletions);
+      if (!change.binary && additions + deletions > 0) stats.append(this.#changeBar(additions, deletions));
       button.append(code, path, stats);
       button.addEventListener("click", async () => {
         const proceed = this.dispatchEvent(

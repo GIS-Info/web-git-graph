@@ -18,6 +18,9 @@ Each release lists Chinese first; the English notes are folded under "English".
   可以走完整个历史。
 - `ongitgraph…` 事件属性现在会真正触发。两个拼错的名字已更正为
   `ongitgraphcommitselect` 和 `ongitgraphcommitopen`。
+- 界面重新梳理：提交说明从同一条线开始，分支与标签移到该列末尾；日期、作者左对齐，
+  次要信息退后；泳道换用新的深色、浅色配色，合并、暂存和未提交改动用不同形状的节点。
+  详情面板先标题、后作者与正文，文件列表带总计和增删比例，父提交可点击跳转。
 - 展开、切换和关闭提交时，下方的行与泳道会平滑滑动，不再瞬间跳开；系统开启“减少动态
   效果”时直接到位。
 - 滚动时复用仍在视野内的行，不再每次重建整屏，快速滚动更顺，头像不再闪动；加载占位
@@ -45,6 +48,12 @@ Each release lists Chinese first; the English notes are folded under "English".
   a refresh, and the arrow keys, Home and End travel the whole history.
 - The `ongitgraph…` handler properties now fire. Two misspelt names are corrected
   to `ongitgraphcommitselect` and `ongitgraphcommitopen`.
+- A clearer layout: messages all start on one line, with branches and tags at the
+  end of the column; dates and authors are left-aligned and secondary text steps
+  back; lanes have new dark and light palettes, and merges, stashes and
+  uncommitted changes get their own node shapes. The details panel leads with the
+  subject, then the author and body; the file list has totals and change bars,
+  and a parent commit can be clicked to open it.
 - Opening, switching and closing a commit slides the rows and lanes below it
   instead of making them jump; with reduced motion they move at once.
 - Scrolling reuses the rows still in view instead of rebuilding the screen, so
