@@ -91,7 +91,11 @@ export function initPage(config: PageConfig): Page {
   });
 
   themeButton.addEventListener("click", () => {
-    applyTheme(theme === "light" ? "dark" : "light");
+    const toggle = () => applyTheme(theme === "light" ? "dark" : "light");
+    // One cross-fade of the whole page: per-element colour transitions run out
+    // of step, because most surfaces and the graph switch at once.
+    if (reducedMotion.matches || !document.startViewTransition) toggle();
+    else document.startViewTransition(toggle);
   });
 
   applyTheme(theme, false);

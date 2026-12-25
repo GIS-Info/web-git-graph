@@ -74,7 +74,6 @@ body {
   overflow-x: hidden;
   color: var(--ink);
   background: var(--page);
-  transition: color 280ms ease, background 280ms ease;
 }
 body::before {
   content: "";

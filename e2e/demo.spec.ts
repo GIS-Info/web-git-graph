@@ -11,6 +11,15 @@ async function gotoDemo(page: Page, url = "/web-git-graph/"): Promise<void> {
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
 
+/** Waits for the details panel and the rows around it to finish sliding. */
+async function settled(page: Page): Promise<void> {
+  await page.locator("web-git-graph .window").evaluate(async (element) => {
+    const motion = element.getAnimations({ subtree: true });
+    // CSS animations are the endless loading placeholders.
+    await Promise.all(motion.map((animation) => animation instanceof CSSAnimation || animation.finished));
+  });
+}
+
 async function loadMultiLaneFixture(page: Page): Promise<void> {
   await gotoDemo(page);
   await page.locator("web-git-graph").evaluate((element, data) => {
@@ -33,7 +42,7 @@ test("renders the graph and opens commit details", async ({ page }) => {
   await expect(details.locator(".meta")).toContainText(oid);
   await expect(details.locator(".commit-body")).not.toHaveText("");
   await expect(details.locator(".details-files")).toContainText("No file changes");
-  await page.waitForTimeout(150);
+  await settled(page);
 
   const firstBox = await firstRow.boundingBox();
   const detailsBox = await details.boundingBox();
@@ -423,6 +432,7 @@ test("runs lanes across the expanded details panel instead of cutting them", asy
   const graph = page.locator("web-git-graph");
   await graph.locator(".row").nth(5).click();
   await expect(graph.locator(".inline-details")).toBeVisible();
+  await settled(page);
 
   // Same paint-order check as the hover test: halfway down the details panel,
   // on the lane the expanded commit sits in, the topmost element must be the
