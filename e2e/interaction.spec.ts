@@ -415,6 +415,146 @@ test("the loading skeleton animates only opacity and transform", async ({ page }
   expect(properties).toEqual(["opacity", "transform"]);
 });
 
+test("messages line up whatever refs their commits carry", async ({ page }) => {
+  await script(page, (graph) => {
+    const commits = t.commits(4);
+    commits[0].message = "feat(web): conventional subject";
+    commits[1].message = "Plain: subject with a colon";
+    graph.data = {
+      commits,
+      refs: [
+        { name: "refs/heads/a-rather-long-branch-name", target: t.oid(1), kind: "head" },
+        { name: "refs/tags/v1", target: t.oid(3), kind: "tag" }
+      ],
+      hasMore: false
+    };
+  });
+  const rows = page.locator("web-git-graph .row");
+  const starts = await rows.locator(".message").evaluateAll((messages) =>
+    messages.map((message) => message.getBoundingClientRect().left)
+  );
+  expect(new Set(starts).size).toBe(1);
+  await expect(rows.first().locator(".message")).toHaveText("feat(web): conventional subject");
+  await expect(rows.first().locator(".prefix")).toHaveText("feat(web):");
+  await expect(rows.nth(1).locator(".prefix")).toHaveCount(0);
+  const [message, ref] = await Promise.all([
+    rows.first().locator(".message").boundingBox(),
+    rows.first().locator(".ref").boundingBox()
+  ]);
+  expect(ref!.x).toBeGreaterThanOrEqual(message!.x + message!.width);
+});
+
+test("the panel leads with the subject and links to a loaded parent", async ({ page }) => {
+  await script(page, (graph) => {
+    const commits = t.commits(3);
+    commits[0].message = "Subject line\n\nThe reason, once.";
+    graph.provider = {
+      getHistory: async () => ({ commits, refs: [], hasMore: false }),
+      getCommitDetails: async (_: unknown, revision: Scripted) => ({
+        commit: commits.find((commit: Scripted) => commit.oid === revision.oid),
+        refs: [],
+        changes: [
+          { path: "a.txt", kind: "modify", additions: 100, deletions: 1 },
+          { path: "b.txt", kind: "delete", additions: 0, deletions: 9 }
+        ]
+      })
+    };
+  });
+  const graph = page.locator("web-git-graph");
+  const panel = graph.locator(".inline-details");
+  await expect(graph.locator(".row").first()).toContainText("Subject line");
+  await graph.locator(".row").first().click();
+  await expect(panel.locator(".details-heading")).toHaveText("Subject line");
+  await expect(panel.locator(".commit-body")).toHaveText("The reason, once.");
+  await expect(panel.locator(".files-summary")).toHaveText("2 files changed+100−10");
+  // A single deleted line still shows in the bar.
+  await expect(panel.locator(".change-bar").first().locator("i.on")).toHaveCount(4);
+  await expect(panel.locator(".change-bar").nth(1).locator("i.on")).toHaveCount(0);
+
+  await panel.getByRole("button", { name: "00000000" }).click();
+  await expect(graph.locator(".row.selected")).toHaveAttribute("data-index", "1");
+  // The last commit's parent is not loaded, so there is nothing to link to.
+  await graph.locator(".row").nth(2).click();
+  await expect(graph.locator(".row.selected")).toHaveAttribute("data-index", "2");
+  await expect(panel.locator(".meta button")).toHaveCount(0);
+});
+
+test("a long message hides neither the actions nor an opened patch", async ({ page }) => {
+  await script(page, (graph) => {
+    const commits = t.commits(3);
+    commits[0].message = `Subject\n\n${"A line of reasoning.\n".repeat(40)}`;
+    graph.provider = {
+      getHistory: async () => ({ commits, refs: [], hasMore: false }),
+      getCommitDetails: async () => ({ commit: commits[0], refs: [], changes: [{ path: "a.txt", kind: "modify" }] }),
+      getFileDiff: async (_: unknown, base: Scripted, head: Scripted, path: string) => ({ base, head, path, patch: "the patch" })
+    };
+  });
+  const graph = page.locator("web-git-graph");
+  await expect(graph.locator(".row").first()).toContainText("Subject");
+  await graph.locator(".row").first().click();
+  await expect(graph.getByRole("button", { name: "Copy SHA" })).toBeInViewport({ ratio: 1 });
+  await graph.locator(".tree-file").click();
+  await expect(graph.locator(".patch")).toBeInViewport({ ratio: 1 });
+});
+
+for (const theme of ["dark", "light"]) {
+  test(`text keeps its contrast in the ${theme} theme`, async ({ page }) => {
+    await script(page, (graph) => {
+      const commits = t.commits(9).map((commit: Scripted, index: number) => ({
+        ...commit,
+        message: `fix(web): change ${index}`,
+        // Every commit starts a lane of its own, which walks the whole palette.
+        parents: []
+      }));
+      // The component's own themes, without the tokens the demo page feeds it.
+      for (const sheet of document.querySelectorAll("style, link[rel=stylesheet]")) sheet.remove();
+      graph.data = {
+        commits,
+        refs: commits.map((commit: Scripted, index: number) => ({
+          name: `refs/heads/b${index}`,
+          target: commit.oid,
+          kind: index % 2 ? "current" : "head"
+        })),
+        hasMore: false
+      };
+      graph.selectCommit(t.oid(3));
+    });
+    const failures = await page.locator("web-git-graph").evaluate((graph: Scripted, name) => {
+      graph.theme = name;
+      const context = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true })!;
+      const pixel = (...layers: string[]) => {
+        for (const layer of layers) {
+          context.fillStyle = layer;
+          context.fillRect(0, 0, 1, 1);
+        }
+        return [...context.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+      };
+      const luminance = (rgb: number[]) => {
+        const [r, g, b] = rgb.map((value) => {
+          const channel = value / 255;
+          return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+      };
+      const low: string[] = [];
+      const text = ".message, .prefix, .date, .time, .author-name, .oid, .ref-label, .header span, .details-heading, .meta, .oid-value, .action";
+      for (const element of graph.shadowRoot.querySelectorAll(text)) {
+        const layers: string[] = [];
+        for (let node = element; node; node = node.parentElement ?? (node.getRootNode() as ShadowRoot).host) {
+          layers.unshift(getComputedStyle(node).backgroundColor);
+          if (node === graph) break;
+        }
+        const back = luminance(pixel(...layers));
+        const front = luminance(pixel(...layers, getComputedStyle(element).color));
+        const ratio = (Math.max(back, front) + 0.05) / (Math.min(back, front) + 0.05);
+        if (ratio < 4.5) low.push(`${element.className} ${ratio.toFixed(2)}`);
+      }
+      return [...new Set(low)];
+    }, theme);
+    expect(failures).toEqual([]);
+  });
+}
+
 // Runs the built webview against a scripted extension host; `pnpm build` first.
 test("a background refresh in VS Code does not reopen a closed commit", async ({ page }) => {
   const webview = await readFile(
