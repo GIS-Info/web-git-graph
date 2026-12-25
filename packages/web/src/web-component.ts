@@ -14,6 +14,9 @@ import type { GitGraphProvider } from "./provider";
 
 const ELEMENT_NAME = "web-git-graph";
 const PAGE_SIZE = 200;
+/** Rows are rendered in blocks, so most scroll ticks have nothing to do. */
+const ROW_BLOCK = 8;
+const PANEL_MOTION = { duration: 200, easing: "cubic-bezier(0.2, 0, 0, 1)" };
 const EVENT_NAMES: ReadonlyArray<keyof WebGitGraphElementEventMap> = [
   "gitgraph-commit-select",
   "gitgraph-commit-open",
@@ -261,7 +264,6 @@ select, .icon-button {
   background: var(--wgg-panel);
   border-top: 1px solid var(--wgg-line); border-bottom: 1px solid var(--wgg-line);
   font-size: 12px;
-  animation: details-open 120ms ease-out;
 }
 .details-summary { flex: 1 1 55%; min-width: 0; overflow: auto; padding: 8px 12px 12px; }
 .details-files {
@@ -312,20 +314,23 @@ select, .icon-button {
 .empty, .loading, .error { display: grid; place-items: center; min-height: 220px; color: var(--wgg-muted); text-align: center; padding: 30px; }
 .error { color: #ff8585; }
 /* Waiting states breathe rather than blink: a slow opacity swell on the whole
-   surface plus a sheen travelling along each placeholder bar. Both are pure
-   compositor work, so they stay smooth while Git is being read. */
+   surface plus a sheen travelling along each placeholder bar. Both animate only
+   opacity and transform, so they stay smooth while Git is being read. */
 @keyframes wgg-breathe { 0%, 100% { opacity: 0.5; } 50% { opacity: 0.9; } }
-@keyframes wgg-sheen { from { background-position: 180% 0; } to { background-position: -80% 0; } }
+@keyframes wgg-sheen { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 .pending { position: relative; animation: wgg-breathe 2.6s ease-in-out infinite; }
 .pending-bar {
-  height: 8px; border-radius: 4px;
+  position: relative; overflow: hidden; height: 8px; border-radius: 4px;
+  background: color-mix(in srgb, var(--wgg-line) 55%, transparent);
+}
+.pending-bar::after {
+  content: ""; position: absolute; inset: 0;
   background: linear-gradient(
     100deg,
-    color-mix(in srgb, var(--wgg-line) 55%, transparent) 18%,
-    color-mix(in srgb, var(--wgg-muted) 40%, transparent) 42%,
-    color-mix(in srgb, var(--wgg-line) 55%, transparent) 66%
+    transparent 18%,
+    color-mix(in srgb, var(--wgg-muted) 40%, transparent) 50%,
+    transparent 82%
   );
-  background-size: 260% 100%;
   animation: wgg-sheen 2.2s linear infinite;
 }
 .pending-dot {
@@ -361,14 +366,10 @@ select, .icon-button {
 .details-pending { display: grid; gap: 11px; padding: 8px 2px 0; }
 .details-pending .pending-bar { height: 7px; }
 @media (prefers-reduced-motion: reduce) {
-  .pending, .pending-bar, .loading-view::after { animation: none; }
+  .pending, .pending-bar::after, .loading-view::after { animation: none; }
   .pending { opacity: 0.7; }
 }
 .load-more { position: absolute; left: 50%; display: block; margin: 8px 0; transform: translateX(-50%); }
-@keyframes details-open {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
 /* Use the host width — not the IDE window — so a narrow webview/side panel
    collapses columns the same way a narrow browser window would. */
 @container wgg (max-width: 760px) {
@@ -517,6 +518,10 @@ function svgElement<K extends keyof SVGElementTagNameMap>(
   return element;
 }
 
+function laneX(lane: number): number {
+  return 16 + lane * 16;
+}
+
 const HTMLElementBase = (
   typeof HTMLElement === "undefined" ? class {} : HTMLElement
 ) as typeof HTMLElement;
@@ -556,7 +561,15 @@ export class WebGitGraphElement extends HTMLElementBase {
   #abort?: AbortController;
   #diffAbort?: AbortController;
   #rowHeight = 24;
-  #overscan = 8;
+  /** Enough to cover the panel's height while it slides open. */
+  #overscan = 12;
+  /** Rendered rows by oid; dropped whenever what a row shows may have changed. */
+  #rows = new Map<string, HTMLElement>();
+  #renderedRange?: string;
+  /** The running open, close or move of the details panel. */
+  #motion: Animation[] = [];
+  /** Where the panel was before the running move; the graph is split there too. */
+  #movedFrom = -1;
   #detailsHeight = 240;
   #showRemoteRefs = true;
   #root: ShadowRoot;
@@ -624,6 +637,7 @@ export class WebGitGraphElement extends HTMLElementBase {
   attributeChangedCallback(): void {
     this.#rowHeight = this.getAttribute("density") === "compact" ? 20 : 24;
     this.#applyColumns();
+    this.#rows.clear();
     void this.#resolveAvatars();
     this.#renderWindow();
   }
@@ -768,6 +782,7 @@ export class WebGitGraphElement extends HTMLElementBase {
   selectCommit(oid: string): void {
     const commit = this.#page.commits.find((item) => item.oid === oid);
     if (!commit) return;
+    const previous = this.#selectedIndex();
     this.#selectedOid = oid;
     this.#compareOid = undefined;
     this.#comparison = undefined;
@@ -782,8 +797,7 @@ export class WebGitGraphElement extends HTMLElementBase {
       })
     );
     void this.#loadDetails(commit);
-    this.#renderWindow();
-    this.#renderDetailsPanel();
+    this.#movePanel(previous);
     queueMicrotask(() => this.#revealDetails(commit.oid));
   }
 
@@ -791,14 +805,14 @@ export class WebGitGraphElement extends HTMLElementBase {
     const base = this.#page.commits.find((item) => item.oid === baseOid);
     const head = this.#page.commits.find((item) => item.oid === headOid);
     if (!base || !head || !this.#provider?.compare) return;
+    const previous = this.#selectedIndex();
     this.#selectedOid = baseOid;
     this.#compareOid = headOid;
     this.#clearFileDiff();
     this.#comparison = undefined;
     this.#detailsError = undefined;
     this.#collapsedDirs.clear();
-    this.#renderWindow();
-    this.#renderDetailsPanel();
+    this.#movePanel(previous);
     const superseded = () => this.#selectedOid !== baseOid || this.#compareOid !== headOid;
     try {
       const comparison = await this.#provider.compare(
@@ -854,6 +868,7 @@ export class WebGitGraphElement extends HTMLElementBase {
 
   #recompute(): void {
     this.#layout = layoutGitGraph(this.#page.commits);
+    this.#rows.clear();
     this.#updateMatches(false);
     this.#renderShell();
     this.#applyColumns();
@@ -940,6 +955,7 @@ export class WebGitGraphElement extends HTMLElementBase {
     remoteToggle.checked = this.#showRemoteRefs;
     remoteToggle.addEventListener("change", () => {
       this.#showRemoteRefs = remoteToggle.checked;
+      this.#rows.clear();
       this.#closeMenu();
       this.#renderWindow();
     });
@@ -950,7 +966,7 @@ export class WebGitGraphElement extends HTMLElementBase {
     });
     const scroller = shell.querySelector<HTMLElement>(".scroller")!;
     scroller.addEventListener("scroll", () => {
-      this.#renderWindow();
+      this.#renderWindow(true);
       if (
         this.#page.hasMore &&
         !this.#loadMoreFailed &&
@@ -1234,8 +1250,9 @@ export class WebGitGraphElement extends HTMLElementBase {
       const image = document.createElement("img");
       image.src = url;
       image.alt = "";
-      image.loading = "lazy";
-      image.decoding = "async";
+      // Rows only exist near the viewport, and decoding in step with the row
+      // keeps the initial from flashing through each time one is created.
+      image.decoding = "sync";
       // Authors without a hosted avatar keep the initial underneath.
       image.addEventListener("error", () => image.remove());
       avatar.append(image);
@@ -1261,6 +1278,7 @@ export class WebGitGraphElement extends HTMLElementBase {
         AVATAR_PENDING.delete(email);
       })
     );
+    this.#rows.clear();
     this.#renderWindow();
   }
 
@@ -1317,19 +1335,25 @@ export class WebGitGraphElement extends HTMLElementBase {
     }
   }
 
-  #renderWindow(): void {
+  /** `scrolling` renders only when the visible block of rows has changed. */
+  #renderWindow(scrolling = false): void {
     const scroller = this.#root.querySelector<HTMLElement>(".scroller");
     const spacer = this.#root.querySelector<HTMLElement>(".spacer");
     const windowElement = this.#root.querySelector<HTMLElement>(".window");
     if (!scroller || !spacer || !windowElement) return;
+    if (scrolling && (this.#motion.length > 0 || this.#page.commits.length === 0)) return;
+    this.#stopMotion();
 
     if (this.#page.commits.length === 0) {
+      this.#renderedRange = undefined;
       // The placeholder branches below replace the whole window, so any panel
       // node belonged to the page that has just gone away.
       this.#detailsElement = undefined;
       this.#detailsSignature = undefined;
     }
     if (this.#loading && this.#page.commits.length === 0) {
+      // Rebuilding a skeleton that is already up would restart its animation.
+      if (windowElement.querySelector(".loading-view")) return;
       spacer.style.height = "100%";
       // A skeleton of the history it is about to become, rather than a bare
       // line of text: the panel already looks like the graph while Git is read,
@@ -1357,158 +1381,82 @@ export class WebGitGraphElement extends HTMLElementBase {
       return;
     }
 
-    const graphWidth = Math.max(56, this.#layout.laneCount * 16 + 24);
-    this.#root.querySelector<HTMLElement>(".shell")?.style.setProperty("--wgg-graph-width", `${graphWidth}px`);
     const selectedIndex = this.#selectedIndex();
     const detailsHeight = selectedIndex >= 0 ? this.#detailsHeight : 0;
     const detailsTop = (selectedIndex + 1) * this.#rowHeight;
-    const contentHeight = this.#page.commits.length * this.#rowHeight + detailsHeight;
-    spacer.style.height = `${contentHeight + (this.#page.hasMore ? 42 : 0)}px`;
     const visibleRows = Math.ceil(Math.max(scroller.clientHeight, 420) / this.#rowHeight);
     const rowAtOffset = (offset: number): number => {
       if (selectedIndex < 0 || offset < detailsTop) return Math.floor(offset / this.#rowHeight);
       if (offset < detailsTop + detailsHeight) return selectedIndex;
       return Math.floor((offset - detailsHeight) / this.#rowHeight);
     };
-    const start = Math.max(0, rowAtOffset(scroller.scrollTop) - this.#overscan);
-    const end = Math.min(
-      this.#page.commits.length,
+    const firstRow = rowAtOffset(scroller.scrollTop) - this.#overscan;
+    const start = Math.max(0, Math.floor(firstRow / ROW_BLOCK) * ROW_BLOCK);
+    const lastRow =
       Math.max(start + visibleRows, rowAtOffset(scroller.scrollTop + scroller.clientHeight) + 1) +
-        this.#overscan
-    );
-    windowElement.style.transform = "";
-    // The details panel keeps its DOM node and stays attached across renders.
-    // Recreating it — or even detaching and re-inserting it — cancels and
-    // restarts its open animation, which is what made every re-render (a
-    // scroll tick, a right-click) look like the panel flickering.
-    const reusedDetails = this.#detailsElement;
-    // The rows are rebuilt, so keyboard focus has to be handed to the new ones.
+      this.#overscan;
+    const end = Math.min(this.#page.commits.length, Math.ceil(lastRow / ROW_BLOCK) * ROW_BLOCK);
+    const range = `${start}:${end}`;
+    if (scrolling && range === this.#renderedRange) return;
+    this.#renderedRange = range;
+
+    const graphWidth = Math.max(56, this.#layout.laneCount * 16 + 24);
+    this.#root.querySelector<HTMLElement>(".shell")?.style.setProperty("--wgg-graph-width", `${graphWidth}px`);
+    const contentHeight = this.#page.commits.length * this.#rowHeight + detailsHeight;
+    spacer.style.height = `${contentHeight + (this.#page.hasMore ? 42 : 0)}px`;
+
     const focused = this.#root.activeElement as HTMLElement | null;
     const focusedOid = focused?.classList.contains("row") ? focused.dataset.oid : undefined;
+    const visible = this.#page.commits.slice(start, end);
+    const visibleOids = new Set(visible.map((commit) => commit.oid));
+    for (const oid of this.#rows.keys()) if (!visibleOids.has(oid)) this.#rows.delete(oid);
+    // Rows that stay, and the details panel, keep their DOM node and stay
+    // attached: re-creating or re-inserting them reloads avatars, drops focus
+    // and restarts animations, all of which read as flicker.
+    const kept = new Set<Element>(this.#rows.values());
+    if (this.#detailsElement) kept.add(this.#detailsElement);
     for (const child of [...windowElement.children]) {
-      if (child !== reusedDetails) child.remove();
+      if (!kept.has(child)) child.remove();
     }
 
-    const graphTop = this.#rowTop(start, selectedIndex);
-    const graphHeight = Math.max(this.#rowHeight, this.#rowTop(end, selectedIndex) - graphTop);
-    const svg = svgElement("svg", {
-      class: "graph",
-      width: `${graphWidth}`,
-      height: `${graphHeight}`,
-      "aria-hidden": "true"
+    // The graph is split below the open commit, so that the part under the
+    // panel can slide together with its rows.
+    const bounds = [start, selectedIndex + 1, this.#movedFrom + 1, end]
+      .filter((row) => row >= start && row <= end)
+      .sort((left, right) => left - right);
+    const graphs = bounds.slice(1).flatMap((to, index) => {
+      const from = bounds[index]!;
+      return from === to ? [] : [this.#graphElement(from, to, graphWidth, selectedIndex)];
     });
-    svg.style.top = `${graphTop}px`;
-    this.#drawGraph(svg, start, end, selectedIndex);
-    windowElement.append(svg);
+    windowElement.prepend(...graphs);
 
-    const refsByTarget = new Map<string, GitGraphRef[]>();
-    for (const ref of this.#page.refs) {
-      if (!this.#showRemoteRefs && ref.kind === "remote") continue;
-      const existing = refsByTarget.get(ref.target) ?? [];
-      existing.push(ref);
-      refsByTarget.set(ref.target, existing);
-    }
-    const nodesByOid = new Map(this.#layout.nodes.map((node) => [node.oid, node]));
+    let refsByTarget: Map<string, GitGraphRef[]> | undefined;
     const matchSet = new Set(this.#matches);
     const currentMatch = this.#matchCursor >= 0 ? this.#matches[this.#matchCursor] : -1;
-    const showAvatars = this.avatars;
-    const dateFormat = this.dateFormat;
-    for (let index = start; index < end; index += 1) {
-      const commit = this.#page.commits[index]!;
-      const row = document.createElement("div");
-      row.className = "row";
-      row.classList.toggle("merge", commit.parents.length > 1);
-      row.classList.toggle("working-tree", commit.kind === "working-tree");
+    let next = graphs.at(-1)?.nextSibling ?? null;
+    visible.forEach((commit, offset) => {
+      const index = start + offset;
+      let row = this.#rows.get(commit.oid);
+      if (!row) {
+        refsByTarget ??= this.#refsByTarget();
+        row = this.#createRow(commit, index, refsByTarget.get(commit.oid) ?? []);
+        this.#rows.set(commit.oid, row);
+      }
       row.classList.toggle("match", matchSet.has(index));
       row.classList.toggle("match-current", index === currentMatch);
       // The open menu covers the pointer, so the row would otherwise lose its
       // hover highlight for exactly as long as its own menu is showing.
       row.classList.toggle("context-active", commit.oid === this.#contextOid);
-      if (commit.oid === this.#selectedOid) row.classList.add("selected");
-      if (commit.oid === this.#compareOid) row.classList.add("compare");
-      row.dataset.oid = commit.oid;
-      row.dataset.index = String(index);
-      row.setAttribute("role", "row");
+      row.classList.toggle("selected", commit.oid === this.#selectedOid);
+      row.classList.toggle("compare", commit.oid === this.#compareOid);
       row.tabIndex = commit.oid === this.#selectedOid || (!this.#selectedOid && index === 0) ? 0 : -1;
       row.style.top = `${this.#rowTop(index, selectedIndex)}px`;
-      row.innerHTML = `
-        <div class="graph-cell" role="gridcell"></div>
-        <div class="subject" role="gridcell"><div class="refs"></div><span class="message"></span></div>
-        <div class="date" role="gridcell"></div>
-        <div class="author" role="gridcell"></div>
-        <div class="oid" role="gridcell"></div>`;
-      row.querySelector<HTMLElement>(".message")!.textContent = commit.message.split("\n", 1)[0] ?? "";
-      const authorCell = row.querySelector<HTMLElement>(".author")!;
-      if (showAvatars && commit.kind !== "working-tree") authorCell.append(this.#avatarElement(commit));
-      const authorName = document.createElement("span");
-      authorName.className = "author-name";
-      authorName.textContent = commit.author?.name ?? "—";
-      authorCell.append(authorName);
-      row.querySelector<HTMLElement>(".date")!.textContent = formatDate(
-        this.#commitDate(commit),
-        dateFormat
-      );
-      row.querySelector<HTMLElement>(".oid")!.textContent = shortOid(commit.oid);
-      const refs = row.querySelector<HTMLElement>(".refs")!;
-      const seenLabels = new Set<string>();
-      for (const ref of refsByTarget.get(commit.oid) ?? []) {
-        const label = shortRefName(ref.name);
-        const dedupeKey = ref.kind === "current" || ref.kind === "head" ? `branch:${label}` : `${ref.kind}:${label}`;
-        if (seenLabels.has(dedupeKey)) continue;
-        seenLabels.add(dedupeKey);
-        const badge = document.createElement("span");
-        badge.className = `ref ${ref.kind}`;
-        const prefix =
-          ref.kind === "tag" ? "◇" : ref.kind === "stash" ? "≋" : ref.kind === "remote" ? "↗" : "⑂";
-        badge.textContent = `${prefix} ${label}`;
-        badge.title = label;
-        const node = nodesByOid.get(commit.oid);
-        if (node && LANE_COLOURED_REFS.has(ref.kind)) {
-          badge.style.setProperty("--ref-color", PALETTE[node.colour % PALETTE.length]!);
-        }
-        refs.append(badge);
-        if (seenLabels.size >= 4) break;
-      }
-      row.addEventListener("click", (event) => {
-        // A right-click arrives as a Ctrl-click on Apple platforms; the context
-        // menu owns that gesture, so selection must not react to it or the
-        // details panel opens and closes underneath the menu.
-        if (event.button !== 0 || (IS_APPLE && event.ctrlKey)) return;
-        if ((event.metaKey || event.ctrlKey) && this.#selectedOid && this.#selectedOid !== commit.oid) {
-          void this.compareCommits(this.#selectedOid, commit.oid);
-        } else if (commit.oid === this.#selectedOid && !this.#compareOid) {
-          this.#closeDetails();
-        } else {
-          this.selectCommit(commit.oid);
-        }
-      });
-      row.addEventListener("mousedown", (event) => {
-        // Right-clicking must not move focus: the outline appearing and then
-        // moving to a menu item is one more thing blinking on screen.
-        if (event.button === 2) event.preventDefault();
-      });
-      row.addEventListener("contextmenu", (event) => {
-        event.preventDefault();
-        // Embedding hosts (VS Code among them) show their own menu for any
-        // contextmenu event that reaches the document.
-        event.stopPropagation();
-        this.#openCommitMenu(commit, event.clientX, event.clientY);
-      });
-      row.addEventListener("dblclick", () => {
-        if (commit.url) window.open(commit.url, "_blank", "noopener,noreferrer");
-        this.dispatchEvent(
-          new CustomEvent("gitgraph-commit-open", {
-            bubbles: true,
-            composed: true,
-            detail: { commit }
-          })
-        );
-      });
-      windowElement.append(row);
-    }
+      if (row === next) next = row.nextSibling;
+      else windowElement.insertBefore(row, next);
+    });
 
     if (selectedIndex >= 0) {
-      const details = reusedDetails ?? document.createElement("aside");
+      const details = this.#detailsElement ?? document.createElement("aside");
       details.className = "inline-details";
       details.setAttribute("aria-label", this.#compareOid ? "Commit comparison" : "Commit details");
       details.style.top = `${detailsTop}px`;
@@ -1516,7 +1464,7 @@ export class WebGitGraphElement extends HTMLElementBase {
       if (details.parentNode !== windowElement) windowElement.append(details);
       this.#detailsElement = details;
     } else {
-      reusedDetails?.remove();
+      this.#detailsElement?.remove();
       this.#detailsElement = undefined;
       this.#detailsSignature = undefined;
     }
@@ -1543,26 +1491,229 @@ export class WebGitGraphElement extends HTMLElementBase {
       });
       windowElement.append(button);
     }
-    if (focusedOid) {
-      const row = windowElement.querySelector<HTMLElement>(`.row[data-oid="${CSS.escape(focusedOid)}"]`);
-      // A row scrolled out of the window leaves the scroller in charge of keys.
-      (row ?? scroller).focus({ preventScroll: true });
+    if (focusedOid && this.#root.activeElement !== focused) {
+      // The focused row was rebuilt, or scrolled out of the window — which
+      // leaves the scroller in charge of keys.
+      (this.#rows.get(focusedOid) ?? scroller).focus({ preventScroll: true });
     }
     this.#renderDetailsPanel();
   }
 
+  #refsByTarget(): Map<string, GitGraphRef[]> {
+    const refsByTarget = new Map<string, GitGraphRef[]>();
+    for (const ref of this.#page.refs) {
+      if (!this.#showRemoteRefs && ref.kind === "remote") continue;
+      const existing = refsByTarget.get(ref.target) ?? [];
+      existing.push(ref);
+      refsByTarget.set(ref.target, existing);
+    }
+    return refsByTarget;
+  }
+
+  /** Everything about a row that does not depend on selection or position. */
+  #createRow(commit: GitGraphCommit, index: number, commitRefs: readonly GitGraphRef[]): HTMLElement {
+    const row = document.createElement("div");
+    row.className = "row";
+    row.classList.toggle("merge", commit.parents.length > 1);
+    row.classList.toggle("working-tree", commit.kind === "working-tree");
+    row.dataset.oid = commit.oid;
+    row.dataset.index = String(index);
+    row.setAttribute("role", "row");
+    row.innerHTML = `
+      <div class="graph-cell" role="gridcell"></div>
+      <div class="subject" role="gridcell"><div class="refs"></div><span class="message"></span></div>
+      <div class="date" role="gridcell"></div>
+      <div class="author" role="gridcell"></div>
+      <div class="oid" role="gridcell"></div>`;
+    row.querySelector<HTMLElement>(".message")!.textContent = commit.message.split("\n", 1)[0] ?? "";
+    const authorCell = row.querySelector<HTMLElement>(".author")!;
+    if (this.avatars && commit.kind !== "working-tree") authorCell.append(this.#avatarElement(commit));
+    const authorName = document.createElement("span");
+    authorName.className = "author-name";
+    authorName.textContent = commit.author?.name ?? "—";
+    authorCell.append(authorName);
+    row.querySelector<HTMLElement>(".date")!.textContent = formatDate(
+      this.#commitDate(commit),
+      this.dateFormat
+    );
+    row.querySelector<HTMLElement>(".oid")!.textContent = shortOid(commit.oid);
+    const refs = row.querySelector<HTMLElement>(".refs")!;
+    const seenLabels = new Set<string>();
+    for (const ref of commitRefs) {
+      const label = shortRefName(ref.name);
+      const dedupeKey = ref.kind === "current" || ref.kind === "head" ? `branch:${label}` : `${ref.kind}:${label}`;
+      if (seenLabels.has(dedupeKey)) continue;
+      seenLabels.add(dedupeKey);
+      const badge = document.createElement("span");
+      badge.className = `ref ${ref.kind}`;
+      const prefix =
+        ref.kind === "tag" ? "◇" : ref.kind === "stash" ? "≋" : ref.kind === "remote" ? "↗" : "⑂";
+      badge.textContent = `${prefix} ${label}`;
+      badge.title = label;
+      const node = this.#layout.nodes[index];
+      if (node && LANE_COLOURED_REFS.has(ref.kind)) {
+        badge.style.setProperty("--ref-color", PALETTE[node.colour % PALETTE.length]!);
+      }
+      refs.append(badge);
+      if (seenLabels.size >= 4) break;
+    }
+    row.addEventListener("click", (event) => {
+      // A right-click arrives as a Ctrl-click on Apple platforms; the context
+      // menu owns that gesture, so selection must not react to it or the
+      // details panel opens and closes underneath the menu.
+      if (event.button !== 0 || (IS_APPLE && event.ctrlKey)) return;
+      if ((event.metaKey || event.ctrlKey) && this.#selectedOid && this.#selectedOid !== commit.oid) {
+        void this.compareCommits(this.#selectedOid, commit.oid);
+      } else if (commit.oid === this.#selectedOid && !this.#compareOid) {
+        this.#closeDetails();
+      } else {
+        this.selectCommit(commit.oid);
+      }
+    });
+    row.addEventListener("mousedown", (event) => {
+      // Right-clicking must not move focus: the outline appearing and then
+      // moving to a menu item is one more thing blinking on screen.
+      if (event.button === 2) event.preventDefault();
+    });
+    row.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      // Embedding hosts (VS Code among them) show their own menu for any
+      // contextmenu event that reaches the document.
+      event.stopPropagation();
+      this.#openCommitMenu(commit, event.clientX, event.clientY);
+    });
+    row.addEventListener("dblclick", () => {
+      if (commit.url) window.open(commit.url, "_blank", "noopener,noreferrer");
+      this.dispatchEvent(
+        new CustomEvent("gitgraph-commit-open", {
+          bubbles: true,
+          composed: true,
+          detail: { commit }
+        })
+      );
+    });
+    return row;
+  }
+
+  /** Renders with the panel under its new commit and slides everything there. */
+  #movePanel(previous: number): void {
+    const selected = this.#selectedIndex();
+    this.#movedFrom = previous === selected ? -1 : previous;
+    this.#renderWindow();
+    this.#renderDetailsPanel();
+    if (previous !== selected) this.#slidePanel(previous, selected);
+    this.#movedFrom = -1;
+  }
+
+  /**
+   * Animates the rendered rows between two panel positions (-1: closed), using
+   * transforms so the browser can run it apart from the main thread. `closing`
+   * plays the opening backwards on the rows as they still are.
+   */
+  #slidePanel(previous: number, selected: number, closing = false): void {
+    const height = this.#detailsHeight;
+    const windowElement = this.#root.querySelector<HTMLElement>(".window");
+    if (!windowElement || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const slide = (element: Element, displaced: Keyframe) => {
+      const settled: Keyframe = {};
+      if ("transform" in displaced) settled.transform = "none";
+      if ("clipPath" in displaced) settled.clipPath = "inset(0)";
+      if ("opacity" in displaced) settled.opacity = 1;
+      this.#motion.push(
+        element.animate(closing ? [settled, displaced] : [displaced, settled], {
+          ...PANEL_MOTION,
+          fill: closing ? "forwards" : "none"
+        })
+      );
+    };
+    const offset = (index: number) =>
+      (previous >= 0 && index > previous ? height : 0) - (index > selected ? height : 0);
+    for (const element of windowElement.querySelectorAll<HTMLElement | SVGElement>(".row, .graph, .load-more")) {
+      const distance = offset(Number(element.dataset.index ?? this.#page.commits.length));
+      const displaced: Keyframe = {};
+      if (distance !== 0) displaced.transform = `translateY(${distance}px)`;
+      // The lanes that cross the panel appear together with it.
+      if (element.dataset.end === String(selected + 1)) displaced.clipPath = `inset(0 0 ${height}px 0)`;
+      if (Object.keys(displaced).length > 0) slide(element, displaced);
+    }
+    // The panel is uncovered by whichever rows are moving out of its way.
+    const covered = previous >= 0 && previous < selected ? "inset(100% 0 0 0)" : "inset(0 0 100% 0)";
+    if (this.#detailsElement) slide(this.#detailsElement, { clipPath: covered, opacity: 0.4 });
+    const vacated = previous >= 0 ? this.#vacatedLanes(previous, selected) : undefined;
+    if (vacated) {
+      windowElement.append(vacated);
+      const closed = selected > previous ? `inset(0 0 ${height}px 0)` : `inset(${height}px 0 0 0)`;
+      this.#motion.push(
+        vacated.animate([{ clipPath: "inset(0)" }, { clipPath: closed }], { ...PANEL_MOTION, fill: "forwards" })
+      );
+    }
+    const motion = this.#motion;
+    void Promise.all(motion.map((animation) => animation.finished)).then(
+      () => {
+        if (this.#motion !== motion) return;
+        vacated?.remove();
+        // Scrolling was not rendered meanwhile, and a closed panel is still there.
+        if (!closing) this.#stopMotion();
+        this.#renderWindow(!closing);
+      },
+      () => undefined
+    );
+  }
+
+  /** The lanes across the place the panel has left, shown until rows close it. */
+  #vacatedLanes(previous: number, selected: number): SVGSVGElement {
+    const height = this.#detailsHeight;
+    const svg = svgElement("svg", { class: "graph", height: `${height}`, "aria-hidden": "true" });
+    svg.style.top = `${this.#rowTop(previous + 1, selected) - (selected < previous ? height : 0)}px`;
+    for (const segment of this.#layout.segments) {
+      if (segment.from.row > previous || segment.to.row <= previous) continue;
+      // Same side as #segmentPath: the curve hugs the node it is anchored to.
+      const x = laneX((segment.anchor === "from" ? segment.to : segment.from).lane);
+      svg.append(
+        svgElement("path", {
+          d: `M ${x} 0 V ${height}`,
+          stroke: PALETTE[segment.colour % PALETTE.length]!,
+          ...(segment.dangling ? { "stroke-dasharray": "3 4" } : {})
+        })
+      );
+    }
+    return svg;
+  }
+
+  #stopMotion(): void {
+    const motion = this.#motion;
+    this.#motion = [];
+    for (const animation of motion) animation.cancel();
+  }
+
+  #graphElement(start: number, end: number, width: number, selectedIndex: number): SVGSVGElement {
+    const top = this.#rowTop(start, selectedIndex);
+    const svg = svgElement("svg", {
+      class: "graph",
+      width: `${width}`,
+      height: `${this.#rowTop(end, selectedIndex) - top}`,
+      "aria-hidden": "true",
+      "data-index": `${start}`,
+      "data-end": `${end}`
+    });
+    svg.style.top = `${top}px`;
+    this.#drawGraph(svg, start, end, selectedIndex);
+    return svg;
+  }
+
   #drawGraph(svg: SVGSVGElement, start: number, end: number, selectedIndex: number): void {
-    const x = (lane: number) => 16 + lane * 16;
     const y = (row: number) =>
       this.#rowTop(row, selectedIndex) -
       this.#rowTop(start, selectedIndex) +
       this.#rowHeight * 0.5;
     for (const segment of this.#layout.segments) {
       if (segment.to.row < start || segment.from.row >= end) continue;
-      const fromRow = Math.max(start, segment.from.row);
+      // From one row above, so that a lane entering this part is drawn up to
+      // its edge and meets the part before it.
+      const fromRow = Math.max(start - 1, segment.from.row);
       const toRow = Math.min(end, segment.to.row);
-      const x1 = x(segment.from.lane);
-      const x2 = x(segment.to.lane);
+      const x1 = laneX(segment.from.lane);
+      const x2 = laneX(segment.to.lane);
       const y1 = y(fromRow);
       const y2 = y(toRow);
       const anchorTop = segment.anchor === "from";
@@ -1579,7 +1730,7 @@ export class WebGitGraphElement extends HTMLElementBase {
       const colour = node.kind === "working-tree" ? "var(--wgg-faint)" : PALETTE[node.colour % PALETTE.length]!;
       svg.append(
         svgElement("circle", {
-          cx: `${x(node.lane)}`,
+          cx: `${laneX(node.lane)}`,
           cy: `${y(node.row)}`,
           r: node.kind === "working-tree" ? "4.5" : node.kind === "stash" ? "4" : "3.5",
           fill: node.oid === this.#page.head || node.kind === "working-tree" ? "var(--wgg-bg)" : colour,
@@ -1993,6 +2144,8 @@ export class WebGitGraphElement extends HTMLElementBase {
   }
 
   #closeDetails(): void {
+    const closing = this.#selectedIndex();
+    this.#stopMotion();
     this.#selectedOid = undefined;
     this.#compareOid = undefined;
     this.#details = undefined;
@@ -2001,9 +2154,10 @@ export class WebGitGraphElement extends HTMLElementBase {
     this.#comparison = undefined;
     this.#clearFileDiff();
     this.#collapsedDirs.clear();
-    this.#detailsSignature = undefined;
-    this.#renderWindow();
-    this.#renderDetailsPanel();
+    // The commit is closed from here on; what is on screen slides shut and is
+    // rendered again once it has, or by whatever renders before that.
+    if (closing >= 0) this.#slidePanel(-1, closing, true);
+    if (this.#motion.length === 0) this.#renderWindow();
   }
 
   #selectedIndex(): number {

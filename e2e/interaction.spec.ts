@@ -303,6 +303,118 @@ test("on* handler properties receive their events", async ({ page }) => {
   expect(await page.evaluate(() => (window as Scripted).seen)).toEqual(["commit 2", "gitgraph-refresh"]);
 });
 
+/** Installs a plain history whose details arrive at once, with avatars shown. */
+const scriptMotion = (page: Page) =>
+  script(page, (graph) => {
+    graph.avatars = true;
+    graph.provider = {
+      getHistory: async (request: Scripted) => t.history(request),
+      getCommitDetails: async (_: unknown, revision: Scripted) => t.details(revision)
+    };
+  });
+
+test("scrolling keeps the rows that stay in view", async ({ page }) => {
+  await scriptMotion(page);
+  await expect.poll(() => loadedCommits(page)).toBe(200);
+  const kept = await page.locator("web-git-graph").evaluate(async (graph) => {
+    const scroller = graph.shadowRoot!.querySelector<HTMLElement>(".scroller")!;
+    const row = () => graph.shadowRoot!.querySelector(`.row[data-oid="${t.oid(20)}"]`);
+    const before = row();
+    for (const top of [100, 250, 400, 60]) {
+      scroller.scrollTop = top;
+      await t.sleep(40);
+      if (row() !== before) return `replaced at ${top}`;
+    }
+    const indexes = [...graph.shadowRoot!.querySelectorAll<HTMLElement>(".row")].map((element) => Number(element.dataset.index));
+    return indexes.every((value, position) => position === 0 || value === indexes[position - 1]! + 1);
+  });
+  expect(kept).toBe(true);
+});
+
+test("opening, moving and closing the panel slides the rows below it", async ({ page }) => {
+  await scriptMotion(page);
+  await expect.poll(() => loadedCommits(page)).toBe(200);
+  // Pausing half way shows the rows between their two places instead of racing.
+  const halfway = (index: number, act: string) =>
+    page.locator("web-git-graph").evaluate(
+      async (graph: Scripted, [oidIndex, action]) => {
+        const root = graph.shadowRoot!;
+        const row = () => root.querySelector(`.row[data-oid="${t.oid(oidIndex)}"]`)!.getBoundingClientRect().top;
+        const before = row();
+        if (action === "close") root.querySelector(".details-close").click();
+        else graph.selectCommit(t.oid(Number(action)));
+        // CSS animations here are the endless placeholders, not the panel's motion.
+        const motion = (root.querySelector(".window").getAnimations({ subtree: true }) as Animation[]).filter(
+          (animation) => !(animation instanceof CSSAnimation)
+        );
+        for (const animation of motion) {
+          animation.pause();
+          animation.currentTime = 60;
+        }
+        const middle = row() - before;
+        for (const animation of motion) animation.finish();
+        await t.sleep(50);
+        return { middle, end: row() - before };
+      },
+      [index, act] as [number, string]
+    );
+  const between = (value: number, limit: number) =>
+    expect(value / limit > 0.05 && value / limit < 0.95, `${value} of ${limit}`).toBe(true);
+
+  const opened = await halfway(12, "5");
+  expect(opened.end).toBe(240);
+  between(opened.middle, 240);
+  const moved = await halfway(7, "9");
+  expect(moved.end).toBe(-240);
+  between(moved.middle, -240);
+  const closed = await halfway(12, "close");
+  expect(closed.end).toBe(-240);
+  between(closed.middle, -240);
+  await expect(page.locator("web-git-graph .inline-details")).toHaveCount(0);
+});
+
+test("a refresh while the panel is closing leaves it closed", async ({ page }) => {
+  await scriptMotion(page);
+  await expect.poll(() => loadedCommits(page)).toBe(200);
+  const graph = page.locator("web-git-graph");
+  await graph.locator(".row").nth(3).click();
+  await expect(graph.locator(".inline-details")).toContainText("a.txt");
+  await graph.evaluate((element: Scripted) => {
+    element.shadowRoot.querySelector(".details-close").click();
+    element.refresh();
+  });
+  await page.waitForTimeout(400);
+  await expect(graph.locator(".inline-details")).toHaveCount(0);
+});
+
+test("reduced motion moves the panel without sliding", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await scriptMotion(page);
+  await expect.poll(() => loadedCommits(page)).toBe(200);
+  const animations = await page.locator("web-git-graph").evaluate((graph: Scripted) => {
+    const running = () => graph.shadowRoot.querySelector(".window").getAnimations({ subtree: true }).length;
+    graph.selectCommit(t.oid(4));
+    const opening = running();
+    graph.shadowRoot.querySelector(".details-close").click();
+    return [opening, running(), graph.shadowRoot.querySelectorAll(".inline-details").length];
+  });
+  expect(animations).toEqual([0, 0, 0]);
+});
+
+test("the loading skeleton animates only opacity and transform", async ({ page }) => {
+  await script(page, (graph) => {
+    graph.data = { commits: [], refs: [], hasMore: false };
+    graph.provider = { getHistory: () => new Promise(() => undefined) };
+  });
+  const properties = await page.locator("web-git-graph .window").evaluate((element) => {
+    const animations = element.getAnimations({ subtree: true });
+    const frames = animations.flatMap((animation) => (animation.effect as KeyframeEffect).getKeyframes());
+    const names = frames.flatMap((frame) => Object.keys(frame));
+    return [...new Set(names)].filter((name) => !/offset|easing|composite/i.test(name)).sort();
+  });
+  expect(properties).toEqual(["opacity", "transform"]);
+});
+
 // Runs the built webview against a scripted extension host; `pnpm build` first.
 test("a background refresh in VS Code does not reopen a closed commit", async ({ page }) => {
   const webview = await readFile(

@@ -18,6 +18,10 @@ Each release lists Chinese first; the English notes are folded under "English".
   可以走完整个历史。
 - `ongitgraph…` 事件属性现在会真正触发。两个拼错的名字已更正为
   `ongitgraphcommitselect` 和 `ongitgraphcommitopen`。
+- 展开、切换和关闭提交时，下方的行与泳道会平滑滑动，不再瞬间跳开；系统开启“减少动态
+  效果”时直接到位。
+- 滚动时复用仍在视野内的行，不再每次重建整屏，快速滚动更顺，头像不再闪动；加载占位
+  动画不再占用主线程。
 - GitHub 数据源：附注标签显示在对应的提交上（最近 100 个版本），刷新会更新分支和标签，
   先选新提交再选旧提交也能对比，两边已分叉时会注明结果只包含一侧。
 
@@ -41,6 +45,11 @@ Each release lists Chinese first; the English notes are folded under "English".
   a refresh, and the arrow keys, Home and End travel the whole history.
 - The `ongitgraph…` handler properties now fire. Two misspelt names are corrected
   to `ongitgraphcommitselect` and `ongitgraphcommitopen`.
+- Opening, switching and closing a commit slides the rows and lanes below it
+  instead of making them jump; with reduced motion they move at once.
+- Scrolling reuses the rows still in view instead of rebuilding the screen, so
+  fast scrolling is smoother and avatars no longer flicker. The loading
+  placeholder animates off the main thread.
 - GitHub provider: annotated tags appear on their commit (100 latest versions), a
   refresh updates branches and tags, comparing works whichever commit is picked
   first, and a comparison of diverged commits says it is one-sided.
