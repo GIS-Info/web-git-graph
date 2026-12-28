@@ -313,6 +313,21 @@ const scriptMotion = (page: Page) =>
     };
   });
 
+test("everything clickable shows a pointer", async ({ page }) => {
+  await scriptMotion(page);
+  const graph = page.locator("web-git-graph");
+  await expect.poll(() => loadedCommits(page)).toBe(200);
+  await graph.locator(".row").first().click();
+  await expect(graph.locator(".tree-file").first()).toBeVisible();
+  const cursors = await graph.evaluate((element) => {
+    // Wherever the mouse lands on a row, not only on the row element itself.
+    const targets = ".row, .row *, .remote-control, .remote-control *, button:not(:disabled)";
+    const found = [...element.shadowRoot!.querySelectorAll(targets)].map((target) => getComputedStyle(target).cursor);
+    return [...new Set(found)];
+  });
+  expect(cursors).toEqual(["pointer"]);
+});
+
 test("scrolling keeps the rows that stay in view", async ({ page }) => {
   await scriptMotion(page);
   await expect.poll(() => loadedCommits(page)).toBe(200);

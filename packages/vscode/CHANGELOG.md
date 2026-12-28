@@ -5,6 +5,15 @@ Each release lists Chinese first; the English notes are folded under "English".
 
 ## Unreleased
 
+- 鼠标移到可点击的提交行和“Remote branches”勾选项上时显示手型光标。
+
+<details>
+<summary>English</summary>
+
+- Commit rows and the "Remote branches" checkbox show a pointer cursor.
+
+</details>
+
 ## 1.0.8
 
 - 修复提交对比：结果返回后会正常显示，不再停在 “Calculating tree difference…”；

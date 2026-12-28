@@ -158,8 +158,8 @@ button { cursor: pointer; }
   font-size: 12px;
 }
 .branch-control, .remote-control { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
-.remote-control { color: var(--wgg-muted); }
-.remote-control input { width: 14px; height: 14px; margin: 0; accent-color: var(--wgg-accent); }
+.remote-control { color: var(--wgg-muted); cursor: pointer; }
+.remote-control input { width: 14px; height: 14px; margin: 0; cursor: inherit; accent-color: var(--wgg-accent); }
 .ref-select {
   height: 28px; max-width: min(250px, 40cqw); display: flex; align-items: center; gap: 6px;
   border: 1px solid var(--wgg-line); background: var(--wgg-bg); border-radius: 5px; padding: 0 8px;
@@ -219,7 +219,7 @@ button:focus-visible { outline: 1px solid var(--wgg-accent); outline-offset: -1p
 .row {
   height: var(--wgg-row-height); padding-right: 10px;
   border-bottom: 1px solid var(--wgg-row-line);
-  position: absolute; left: 0; right: 0; cursor: default; font-size: 12px;
+  position: absolute; left: 0; right: 0; cursor: pointer; font-size: 12px;
 }
 .row:hover, .row.preview, .row.context-active { background: var(--wgg-hover); }
 .row.selected { background: var(--wgg-selected); }
