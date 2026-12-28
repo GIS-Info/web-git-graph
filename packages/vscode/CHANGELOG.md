@@ -5,6 +5,8 @@ Each release lists Chinese first; the English notes are folded under "English".
 
 ## Unreleased
 
+## 1.0.9
+
 - 鼠标移到可点击的提交行和“Remote branches”勾选项上时显示手型光标。
 
 <details>
