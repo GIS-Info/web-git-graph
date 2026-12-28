@@ -250,6 +250,7 @@ function viewConfig(): GitGraphViewConfig {
 
 function attachPanel(context: vscode.ExtensionContext, panel: vscode.WebviewPanel): void {
   currentPanel = panel;
+  panel.iconPath = vscode.Uri.joinPath(context.extensionUri, "media", "tab-icon.svg");
   panel.webview.options = {
     enableScripts: true,
     localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, "dist", "webview")]

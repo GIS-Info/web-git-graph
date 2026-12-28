@@ -5,6 +5,15 @@ Each release lists Chinese first; the English notes are folded under "English".
 
 ## Unreleased
 
+- 标签页显示 Web Git Graph 图标。
+
+<details>
+<summary>English</summary>
+
+- The editor tab shows the Web Git Graph icon.
+
+</details>
+
 ## 1.0.9
 
 - 鼠标移到可点击的提交行和“Remote branches”勾选项上时显示手型光标。
