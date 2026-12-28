@@ -5,6 +5,8 @@ Each release lists Chinese first; the English notes are folded under "English".
 
 ## Unreleased
 
+## 1.0.10
+
 - 标签页显示 Web Git Graph 图标。
 
 <details>
